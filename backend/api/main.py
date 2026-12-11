@@ -392,6 +392,42 @@ async def list_audits(
 
 
 # ── Regulation Search ─────────────────────────────────────────
+@app.get("/regulations", tags=["Regulations"])
+async def list_regulations(
+    current_user: dict = Depends(require_permission("regulation:read")),
+):
+    """Daftar seluruh dokumen regulasi (upload & sample) yang terindeks di Knowledge Base."""
+    regs = vector_db.list_regulations()
+    return {
+        "regulations": regs,
+        "total_documents": len(regs),
+        "total_chunks": sum(r.get("chunk_count", 0) for r in regs),
+    }
+
+
+@app.delete("/regulations/{regulation_id}", tags=["Regulations"])
+async def delete_regulation(
+    regulation_id: str,
+    current_user: dict = Depends(require_permission("audit:write")),
+):
+    """Hapus dokumen regulasi dari Knowledge Base."""
+    deleted_chunks = vector_db.delete_regulation(regulation_id)
+    if deleted_chunks == 0:
+        raise HTTPException(status_code=404, detail="Regulasi tidak ditemukan di Knowledge Base")
+    # Also remove stored file if present
+    for stored in Path(settings.regulations_dir).glob(f"reg_{regulation_id}.*"):
+        try:
+            stored.unlink()
+        except Exception:
+            pass
+    return {
+        "success": True,
+        "regulation_id": regulation_id,
+        "deleted_chunks": deleted_chunks,
+        "message": f"Regulasi berhasil dihapus ({deleted_chunks} chunk).",
+    }
+
+
 @app.post("/regulation-search", tags=["Regulations"])
 async def search_regulations(
     request: RegulationSearchRequest,

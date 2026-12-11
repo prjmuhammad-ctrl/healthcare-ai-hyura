@@ -481,6 +481,110 @@ class VectorDBManager:
         except Exception:
             return 0
 
+    def list_regulations(self) -> List[Dict[str, Any]]:
+        """Return unique indexed regulations with chunk counts and metadata."""
+        self._lazy_init()
+        if self._client is None:
+            return []
+
+        grouped: Dict[str, Dict[str, Any]] = {}
+
+        def _accumulate(meta: Dict[str, Any]):
+            reg_id = str(meta.get("regulation_id") or meta.get("nama_regulasi") or "")
+            if not reg_id:
+                return
+            is_active = meta.get("is_active", True)
+            if isinstance(is_active, str):
+                is_active = is_active.lower() != "false"
+            if not is_active:
+                return
+            entry = grouped.get(reg_id)
+            if entry is None:
+                grouped[reg_id] = {
+                    "regulation_id": reg_id,
+                    "nama_regulasi": meta.get("nama_regulasi", "Tanpa Nama"),
+                    "nomor_regulasi": meta.get("nomor_regulasi") or "",
+                    "kategori": meta.get("kategori") or "",
+                    "tahun": int(meta.get("tahun") or 0) or None,
+                    "chunk_count": 1,
+                    "is_sample": reg_id.startswith("sample-reg-"),
+                    "hyura_ready": (meta.get("kategori") or "") in {"ppk", "pnpk", "clinical_pathway"},
+                }
+            else:
+                entry["chunk_count"] += 1
+
+        try:
+            if self._db_type == "local":
+                col = self._local_store.get(self.REGULATION_COLLECTION, {})
+                for item in col.values():
+                    _accumulate(item)
+            elif self._db_type == "chroma":
+                col = self._client.get_collection(self.REGULATION_COLLECTION)
+                res = col.get(include=["metadatas"])
+                for meta in res.get("metadatas") or []:
+                    if isinstance(meta, dict):
+                        _accumulate(meta)
+            elif self._db_type == "qdrant":
+                offset = None
+                while True:
+                    points, offset = self._client.scroll(
+                        collection_name=self.REGULATION_COLLECTION,
+                        limit=256,
+                        offset=offset,
+                        with_payload=True,
+                        with_vectors=False,
+                    )
+                    for pt in points:
+                        if isinstance(pt.payload, dict):
+                            _accumulate(pt.payload)
+                    if offset is None:
+                        break
+        except Exception as e:
+            logger.warning(f"list_regulations error: {e}")
+            return []
+
+        # Put user-uploaded documents first, then sample regulations
+        regs = list(grouped.values())
+        regs.sort(key=lambda r: (r["is_sample"], (r["nama_regulasi"] or "").lower()))
+        return regs
+
+    def delete_regulation(self, regulation_id: str) -> int:
+        """Delete all indexed chunks belonging to regulation_id. Returns deleted chunk count."""
+        self._lazy_init()
+        if self._client is None or not regulation_id:
+            return 0
+        try:
+            if self._db_type == "local":
+                col = self._local_store.get(self.REGULATION_COLLECTION, {})
+                to_remove = [
+                    cid for cid, item in col.items()
+                    if item.get("regulation_id") == regulation_id
+                ]
+                for cid in to_remove:
+                    col.pop(cid, None)
+                if to_remove:
+                    self._save_local_store()
+                return len(to_remove)
+            elif self._db_type == "chroma":
+                col = self._client.get_collection(self.REGULATION_COLLECTION)
+                res = col.get(where={"regulation_id": regulation_id})
+                ids = res.get("ids") or []
+                if ids:
+                    col.delete(ids=ids)
+                return len(ids)
+            elif self._db_type == "qdrant":
+                from qdrant_client.models import Filter, FieldCondition, MatchValue
+                self._client.delete(
+                    collection_name=self.REGULATION_COLLECTION,
+                    points_selector=Filter(
+                        must=[FieldCondition(key="regulation_id", match=MatchValue(value=regulation_id))]
+                    ),
+                )
+                return 1
+        except Exception as e:
+            logger.error(f"delete_regulation failed: {e}")
+        return 0
+
 
 # Singletons
 embedding_manager = EmbeddingManager()

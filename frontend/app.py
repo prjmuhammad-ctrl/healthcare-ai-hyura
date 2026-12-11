@@ -105,6 +105,10 @@ if "current_hyura" not in st.session_state:
     st.session_state.current_hyura = None
 if "hyura_preset" not in st.session_state:
     st.session_state.hyura_preset = {}
+if "last_upload_reg_result" not in st.session_state:
+    st.session_state.last_upload_reg_result = None
+if "last_sample_reg_result" not in st.session_state:
+    st.session_state.last_sample_reg_result = None
 
 
 # ── API Helpers ───────────────────────────────────────────────
@@ -159,6 +163,24 @@ def api_patch(path: str, data: dict, timeout=30) -> Optional[dict]:
         if st.session_state.token:
             headers["Authorization"] = f"Bearer {st.session_state.token}"
         r = _http.patch(f"{API_BASE}{path}", headers=headers, json=data, timeout=timeout)
+        if r.status_code in [200, 201]:
+            return r.json()
+        st.error(f"API Error {r.status_code}: {r.text[:200]}")
+        return None
+    except requests.exceptions.ConnectionError:
+        st.error(f"❌ Tidak dapat terhubung ke server ({API_BASE}). Pastikan backend berjalan.")
+        return None
+    except Exception as e:
+        st.error(f"API Error: {e}")
+        return None
+
+
+def api_delete(path: str, timeout=30) -> Optional[dict]:
+    try:
+        headers = {}
+        if st.session_state.token:
+            headers["Authorization"] = f"Bearer {st.session_state.token}"
+        r = _http.delete(f"{API_BASE}{path}", headers=headers, timeout=timeout)
         if r.status_code in [200, 201]:
             return r.json()
         st.error(f"API Error {r.status_code}: {r.text[:200]}")
@@ -1135,7 +1157,17 @@ def render_chat():
 # ── Upload Regulation ─────────────────────────────────────────
 def render_upload_regulation():
     st.header("📁 Upload Regulasi ke Knowledge Base")
-    st.markdown("Upload dokumen regulasi untuk diindeks ke sistem RAG.")
+    st.markdown("Upload dokumen regulasi (PPK, PNPK, Clinical Pathway, PMK, SOP, BPJS) untuk diindeks ke sistem RAG & Hyura AI.")
+
+    # Fetch current Knowledge Base inventory
+    regs_resp = api_get("/regulations")
+    regs_list = (regs_resp or {}).get("regulations", [])
+    health = api_get("/health") or {}
+    total_chunks = (regs_resp or {}).get(
+        "total_chunks",
+        health.get("services", {}).get("regulations_indexed", 0),
+    )
+    total_docs = (regs_resp or {}).get("total_documents", len(regs_list))
 
     col1, col2 = st.columns(2)
 
@@ -1143,33 +1175,51 @@ def render_upload_regulation():
         st.subheader("Upload Dokumen Baru")
         with st.form("upload_reg_form"):
             reg_file = st.file_uploader("File Regulasi", type=["pdf", "docx", "txt"])
-            nama = st.text_input("Nama Regulasi*", placeholder="PMK No. 5 Tahun 2014 tentang ...")
-            nomor = st.text_input("Nomor Regulasi", placeholder="PMK No. 5/2014")
+            nama = st.text_input("Nama Regulasi*", placeholder="PNPK Tatalaksana Infeksi Dengue ...")
+            nomor = st.text_input("Nomor Regulasi", placeholder="HK.01.07/MENKES/4636/2021")
             kategori = st.selectbox("Kategori*", [
                 "ppk", "pnpk", "clinical_pathway", "pmk", "kmk", "ina_cbg",
                 "sop", "bpjs_guideline", "satusehat", "kebijakan_direktur",
             ])
-            tahun = st.number_input("Tahun", min_value=2000, max_value=2030, value=2023)
+            tahun = st.number_input("Tahun", min_value=2000, max_value=2030, value=2024)
             submit = st.form_submit_button("📤 Upload & Indeks", type="primary", use_container_width=True)
 
         if submit:
-            if not reg_file or not nama:
-                st.error("File dan Nama Regulasi wajib diisi")
+            if not reg_file or not nama.strip():
+                st.error("File dan Nama Regulasi wajib diisi.")
             else:
-                with st.spinner("Mengupload dan mengindeks regulasi..."):
+                with st.spinner("Mengupload, mengekstrak teks PDF/dokumen, dan mengindeks ke Knowledge Base..."):
                     result = api_post(
                         "/upload/regulation",
                         data={
-                            "nama_regulasi": nama,
+                            "nama_regulasi": nama.strip(),
                             "kategori": kategori,
-                            "nomor_regulasi": nomor,
-                            "tahun": tahun,
+                            "nomor_regulasi": nomor.strip(),
+                            "tahun": int(tahun),
                         },
                         files={"file": (reg_file.name, reg_file.getvalue(), reg_file.type)},
+                        timeout=300,
                     )
                 if result and result.get("success"):
-                    st.success(f"✅ {result.get('message')}")
-                    st.info(f"📊 {result.get('chunk_count')} chunk berhasil diindeks")
+                    st.session_state.last_upload_reg_result = {
+                        "nama_regulasi": result.get("nama_regulasi") or nama.strip(),
+                        "kategori": kategori,
+                        "chunk_count": result.get("chunk_count", 0),
+                        "message": result.get("message", "Regulasi berhasil diindeks."),
+                        "hyura_ready": kategori in {"ppk", "pnpk", "clinical_pathway"},
+                    }
+                    st.rerun()
+
+        last_up = st.session_state.last_upload_reg_result
+        if last_up:
+            hyura_note = (
+                "⚡ **Aktif & siap digunakan** oleh Hyura AI (IGD/Poli), Pencarian Regulasi, Audit Resume, & Chat AI."
+                if last_up.get("hyura_ready")
+                else "📚 **Aktif & siap digunakan** oleh Pencarian Regulasi, Audit Resume, & Chat AI."
+            )
+            st.success(
+                f"✅ **{last_up['nama_regulasi']}** berhasil diindeks (**{last_up['chunk_count']} chunk**).\n\n{hyura_note}"
+            )
 
     with col2:
         st.subheader("📚 Atau Load Sample Regulasi")
@@ -1188,20 +1238,89 @@ def render_upload_regulation():
             with st.spinner("Mengindeks sample regulasi..."):
                 result = api_post("/regulation/ingest-sample", {})
             if result:
-                st.success(f"✅ {len(result.get('results',[]))} sample regulasi berhasil diindeks!")
-                for r in result.get("results", []):
-                    status_icon = "✅" if r.get("success") else "❌"
-                    st.markdown(f"{status_icon} **{r['nama']}** — {r.get('chunk_count',0)} chunk")
+                st.session_state.last_sample_reg_result = result.get("results", [])
+                st.rerun()
+
+        if st.session_state.last_sample_reg_result:
+            st.success(f"✅ {len(st.session_state.last_sample_reg_result)} sample regulasi berhasil diindeks!")
 
         st.markdown("---")
         st.subheader("📊 Status Knowledge Base")
-        health = api_get("/health") or {}
-        total = health.get("services", {}).get("regulations_indexed", 0)
-        st.metric("Total Chunk Terindeks", total)
-        if total > 0:
-            st.success("Knowledge base siap digunakan ✅")
+        m1, m2 = st.columns(2)
+        m1.metric("Total Dokumen", total_docs)
+        m2.metric("Total Chunk Terindeks", total_chunks)
+        if total_chunks > 0:
+            st.success("Knowledge base aktif & siap digunakan ✅")
         else:
             st.warning("Knowledge base masih kosong")
+
+    # ── Live Inventory of All Indexed Regulations ─────────────
+    st.markdown("---")
+    st.subheader(f"📋 Daftar Semua Regulasi di Knowledge Base ({len(regs_list)} Dokumen)")
+
+    if not regs_list:
+        if regs_resp is None and total_chunks > 0:
+            st.info("Restart backend agar daftar dokumen terbaru dapat dimuat.")
+        else:
+            st.info("Belum ada regulasi terindeks. Upload dokumen di atas atau klik **Load Sample Regulasi**.")
+        return
+
+    f_col1, f_col2 = st.columns([2, 1])
+    with f_col1:
+        source_filter = st.radio(
+            "Filter Sumber",
+            ["Semua", "📤 Upload RS", "📦 Sample Bawaan"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+    with f_col2:
+        search_reg = st.text_input(
+            "Cari regulasi",
+            placeholder="Cari judul / nomor / kategori...",
+            label_visibility="collapsed",
+        ).strip().lower()
+
+    filtered = []
+    for r in regs_list:
+        if source_filter == "📤 Upload RS" and r.get("is_sample"):
+            continue
+        if source_filter == "📦 Sample Bawaan" and not r.get("is_sample"):
+            continue
+        if search_reg:
+            hay = f"{r.get('nama_regulasi','')} {r.get('nomor_regulasi','')} {r.get('kategori','')}".lower()
+            if search_reg not in hay:
+                continue
+        filtered.append(r)
+
+    if not filtered:
+        st.info("Tidak ada regulasi yang cocok dengan filter.")
+        return
+
+    for r in filtered:
+        reg_id = r.get("regulation_id", "")
+        is_sample = r.get("is_sample", False)
+        kat = (r.get("kategori") or "").upper()
+        nomor_txt = f" · `{r['nomor_regulasi']}`" if r.get("nomor_regulasi") else ""
+        tahun_txt = f" ({r['tahun']})" if r.get("tahun") else ""
+        src_badge = "📦 Sample" if is_sample else "📤 Upload RS"
+        hyura_badge = " · ⚡ Aktif di Hyura" if r.get("hyura_ready") else ""
+
+        row_c1, row_c2 = st.columns([9, 1])
+        with row_c1:
+            st.markdown(
+                f"✅ **{r.get('nama_regulasi', 'Tanpa Nama')}**{tahun_txt}  \n"
+                f"<span style='font-size:0.85rem;color:#475569'>"
+                f"{src_badge} · `{kat}`{nomor_txt} · **{r.get('chunk_count', 0)} chunk** · "
+                f"<span style='color:#15803d;font-weight:600'>Siap Digunakan</span>{hyura_badge}"
+                f"</span>",
+                unsafe_allow_html=True,
+            )
+        with row_c2:
+            if st.button("🗑️", key=f"del_reg_{reg_id}", help="Hapus regulasi ini dari Knowledge Base"):
+                del_res = api_delete(f"/regulations/{reg_id}")
+                if del_res and del_res.get("success"):
+                    st.toast(f"Dihapus: {r.get('nama_regulasi')}")
+                    st.rerun()
 
 
 # ── Audit History ─────────────────────────────────────────────

@@ -133,3 +133,58 @@ class TestHyuraParsingAndPersistence:
         assert updated is not None
         assert updated.status_case_manager == "dipantau"
         assert updated.catatan_case_manager == "Sudah koordinasi dengan DPJP"
+
+    def test_vector_db_list_and_delete_regulations(self, tmp_path):
+        from backend.core.models import RegulationChunk, RegulationType
+        from backend.retrieval.vector_store import VectorDBManager
+
+        vdb = VectorDBManager()
+        vdb._local_path = tmp_path / "local_vector_store.json"
+        vdb._init_local_fallback()
+        vdb._initialized = True
+
+        chunks = [
+            RegulationChunk(
+                chunk_id="c1",
+                regulation_id="sample-reg-1",
+                nama_regulasi="PMK Sample",
+                nomor_regulasi="PMK-1",
+                tahun=2023,
+                kategori=RegulationType.PMK,
+                content="Isi PMK sample",
+            ),
+            RegulationChunk(
+                chunk_id="c2",
+                regulation_id="upload-pnpk-1",
+                nama_regulasi="PNPK Dengue Anak",
+                nomor_regulasi="HK.01.07/MENKES/4636/2021",
+                tahun=2021,
+                kategori=RegulationType.PNPK,
+                content="Isi PNPK Dengue bagian 1",
+            ),
+            RegulationChunk(
+                chunk_id="c3",
+                regulation_id="upload-pnpk-1",
+                nama_regulasi="PNPK Dengue Anak",
+                nomor_regulasi="HK.01.07/MENKES/4636/2021",
+                tahun=2021,
+                kategori=RegulationType.PNPK,
+                content="Isi PNPK Dengue bagian 2",
+            ),
+        ]
+        assert vdb.add_regulation_chunks(chunks, [[0.1] * 4 for _ in chunks]) is True
+
+        regs = vdb.list_regulations()
+        assert len(regs) == 2
+        # Uploaded doc appears before sample doc
+        assert regs[0]["regulation_id"] == "upload-pnpk-1"
+        assert regs[0]["chunk_count"] == 2
+        assert regs[0]["is_sample"] is False
+        assert regs[0]["hyura_ready"] is True
+        assert regs[1]["regulation_id"] == "sample-reg-1"
+        assert regs[1]["is_sample"] is True
+        assert regs[1]["hyura_ready"] is False
+
+        deleted = vdb.delete_regulation("upload-pnpk-1")
+        assert deleted == 2
+        assert len(vdb.list_regulations()) == 1
