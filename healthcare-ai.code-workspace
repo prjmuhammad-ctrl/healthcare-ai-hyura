@@ -1,0 +1,108 @@
+{
+  "folders": [
+    {
+      "path": ".",
+      "name": "🏥 Healthcare AI OS"
+    }
+  ],
+  "settings": {},
+  "launch": {},
+  "tasks": {
+    "version": "2.0.0",
+    "tasks": [
+      {
+        "label": "🚀 Start Full System",
+        "type": "shell",
+        "command": "python run.py",
+        "group": "build",
+        "presentation": {
+          "reveal": "always",
+          "panel": "new"
+        },
+        "options": {
+          "env": {
+            "PYTHONPATH": "${workspaceFolder}"
+          }
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "🔌 Start Backend Only",
+        "type": "shell",
+        "command": "uvicorn backend.api.main:app --host 0.0.0.0 --port 8000 --reload",
+        "group": "build",
+        "presentation": {
+          "reveal": "always",
+          "panel": "dedicated",
+          "group": "servers"
+        },
+        "options": {
+          "env": {
+            "PYTHONPATH": "${workspaceFolder}"
+          }
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "🖥️ Start Frontend Only",
+        "type": "shell",
+        "command": "streamlit run frontend/app.py --server.port 8501",
+        "group": "build",
+        "presentation": {
+          "reveal": "always",
+          "panel": "dedicated",
+          "group": "servers"
+        },
+        "options": {
+          "env": {
+            "PYTHONPATH": "${workspaceFolder}"
+          }
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "📦 Install Dependencies",
+        "type": "shell",
+        "command": "pip install -r requirements.txt",
+        "group": "build",
+        "presentation": { "reveal": "always" },
+        "problemMatcher": []
+      },
+      {
+        "label": "🧪 Run Unit Tests",
+        "type": "shell",
+        "command": "pytest tests/unit/ -v",
+        "group": "test",
+        "presentation": { "reveal": "always" },
+        "options": {
+          "env": { "PYTHONPATH": "${workspaceFolder}" }
+        },
+        "problemMatcher": []
+      },
+      {
+        "label": "🐳 Docker Compose Up",
+        "type": "shell",
+        "command": "docker-compose up -d",
+        "group": "build",
+        "presentation": { "reveal": "always" },
+        "problemMatcher": []
+      },
+      {
+        "label": "🐳 Docker Compose Down",
+        "type": "shell",
+        "command": "docker-compose down",
+        "group": "build",
+        "presentation": { "reveal": "always" },
+        "problemMatcher": []
+      },
+      {
+        "label": "🤖 Pull Qwen2.5 Model",
+        "type": "shell",
+        "command": "ollama pull qwen2.5:7b",
+        "group": "build",
+        "presentation": { "reveal": "always" },
+        "problemMatcher": []
+      }
+    ]
+  }
+}

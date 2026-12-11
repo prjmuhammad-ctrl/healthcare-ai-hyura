@@ -1,0 +1,48 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv311/Scripts/python.exe",
+  "python.analysis.typeCheckingMode": "basic",
+  "python.analysis.autoImportCompletions": true,
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+  "[python]": {
+    "editor.defaultFormatter": "ms-python.black-formatter",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.organizeImports": "explicit"
+    }
+  },
+  "python.linting.enabled": true,
+  "python.linting.pylintEnabled": false,
+  "python.linting.flake8Enabled": true,
+  "python.linting.flake8Args": ["--max-line-length=120", "--ignore=E501,W503"],
+  "editor.rulers": [120],
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/*.pyc": true,
+    "**/.pytest_cache": true,
+    "**/node_modules": true,
+    "**/.venv": true,
+    "**/data/chroma": true
+  },
+  "editor.tabSize": 4,
+  "editor.insertSpaces": true,
+  "terminal.integrated.env.linux": {
+    "PYTHONPATH": "${workspaceFolder}"
+  },
+  "terminal.integrated.env.windows": {
+    "PYTHONPATH": "${workspaceFolder}"
+  },
+  "terminal.integrated.env.osx": {
+    "PYTHONPATH": "${workspaceFolder}"
+  },
+  "files.associations": {
+    "*.env.example": "dotenv",
+    "*.env": "dotenv",
+    "docker-compose*.yml": "dockercompose"
+  },
+  "todo-tree.general.tags": ["TODO", "FIXME", "HACK", "NOTE", "PERF"],
+  "workbench.colorCustomizations": {
+    "activityBar.background": "#0F4C75",
+    "titleBar.activeBackground": "#1B6CA8",
+    "titleBar.activeForeground": "#FFFFFF"
+  }
+}

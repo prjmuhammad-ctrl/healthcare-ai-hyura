@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+.venv*/
+venv/
+env/
+temp_*/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environment
+.env
+!.env.example
+
+# Data (sensitive - do not commit)
+data/uploads/*
+data/outputs/*
+data/regulations/*
+data/chroma/
+data/*.db
+*.db
+*.sqlite
+*.sqlite3
+logs/
+*.log
+
+# Keep placeholder
+!data/uploads/.gitkeep
+!data/outputs/.gitkeep
+!data/regulations/.gitkeep
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Models (too large)
+models/
+*.gguf
+*.bin
+*.safetensors
+
+# Docker
+*.tar

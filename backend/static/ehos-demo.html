@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EHOS — Simulasi Triase Dokter + Hyura Floating AI</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", Tahoma, sans-serif; }
+    body { margin: 0; background: #edf1f5; color: #333; display: flex; min-height: 100vh; }
+
+    /* EHOS Left Green Sidebar */
+    .sidebar {
+      width: 205px;
+      background: #0a7a1f;
+      color: #fff;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .brand {
+      background: #4ea93b;
+      padding: 12px 14px;
+      border-bottom: 1px solid rgba(255,255,255,0.18);
+    }
+    .brand .title { font-size: 20px; font-weight: 900; color: #ffef3d; letter-spacing: 0.5px; }
+    .brand .sub { font-size: 10px; color: #ecfdf5; }
+    .nav-item {
+      padding: 11px 16px;
+      font-size: 13px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      cursor: pointer;
+    }
+    .nav-item.active { background: #465a6e; font-weight: 600; }
+
+    /* Main Content */
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .topbar {
+      background: #4ea93b;
+      color: #fff;
+      padding: 13px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      font-size: 17px;
+    }
+    .topbar-right { font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 14px; }
+
+    .content { padding: 16px 18px 90px; }
+    .card {
+      background: #fff;
+      border: 1px solid #d7dfe7;
+      border-radius: 3px;
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .card-bar {
+      background: #22a047;
+      color: #fff;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .card-body { padding: 14px 16px; }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px 18px; }
+    .field { display: flex; align-items: center; gap: 10px; margin-bottom: 9px; }
+    .field label {
+      width: 135px;
+      text-align: right;
+      font-size: 12.5px;
+      color: #444;
+      flex-shrink: 0;
+    }
+    .field label .req { color: #dc2626; }
+    .field input, .field select, .field textarea {
+      flex: 1;
+      padding: 6px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      font-size: 13px;
+      background: #fff;
+      min-width: 0;
+    }
+    .field input[readonly] { background: #f1f5f9; color: #475569; }
+    .input-unit { display: flex; flex: 1; }
+    .input-unit input { border-radius: 3px 0 0 3px; }
+    .input-unit span {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-left: none;
+      padding: 6px 9px;
+      font-size: 12px;
+      color: #64748b;
+      border-radius: 0 3px 3px 0;
+      white-space: nowrap;
+    }
+
+    .tabs { display: flex; border-bottom: 1px solid #d7dfe7; margin: 12px 0; gap: 2px; flex-wrap: wrap; }
+    .tab { padding: 8px 14px; font-size: 12.5px; color: #1b6ca8; cursor: pointer; }
+    .tab.active { background: #fff; border: 1px solid #d7dfe7; border-bottom: 2px solid #fff; color: #111; font-weight: 600; margin-bottom: -1px; }
+
+    .demo-strip {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 6px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .preset-btn {
+      background: #1b6ca8;
+      color: #fff;
+      border: none;
+      border-radius: 5px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .preset-btn:hover { background: #0f4c75; }
+
+    .section-divider {
+      font-size: 13px;
+      font-weight: 700;
+      color: #334155;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 5px;
+      margin: 14px 0 12px;
+    }
+    @media (max-width: 900px) {
+      .sidebar { display: none; }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="title">EHOS</div>
+      <div class="sub">Enterprise Hospital System</div>
+    </div>
+    <div class="nav-item">⚡ Portal</div>
+    <div class="nav-item active">📋 Data Rekam Medis</div>
+    <div class="nav-item">🩺 Coding Diagnosa</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>Rekam Medis</div>
+      <div class="topbar-right">
+        <span data-hyura-user>dr. Putri Nimatul Fakhliyah</span>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="demo-strip">
+        <div>
+          <strong>🧪 Mode Simulasi Integrasi EHOS ↔ HYURA:</strong>
+          Aktifkan tombol <strong>"⚡ Audit AI Hyura"</strong> pada bar hijau di bawah, lalu coba klik simulasi kasus atau ketik langsung di form. Tombol bulat Hyura (pojok kanan bawah) bisa <strong>digeser bebas seperti Siri</strong>!
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="preset-btn" onclick="loadCase('sepsis')">🚨 IGD: Sesak + Demam (Sepsis/Pneumonia)</button>
+          <button class="preset-btn" onclick="loadCase('ska')">❤️ IGD: Nyeri Dada (SKA)</button>
+          <button class="preset-btn" onclick="loadCase('dbd')">🩺 Poli: Demam 4 Hari (DBD)</button>
+        </div>
+      </div>
+
+      <!-- Patient Header Card (matching EHOS Data Rekam Medis) -->
+      <div class="card">
+        <div class="card-bar">
+          <span>⊞ Data Rekam Medis</span>
+          <span style="background:#ef4444;padding:3px 10px;border-radius:3px;font-size:11.5px">✕ Close Tab</span>
+        </div>
+        <div class="card-body">
+          <div class="grid-2">
+            <div>
+              <div class="field">
+                <label>Nama</label>
+                <input data-hyura="nama_pasien" id="f_nama" type="text" value="Budi Santoso, Tn (L)" readonly />
+              </div>
+              <div class="field">
+                <label>No.RM</label>
+                <input data-hyura="no_rm" id="f_rm" type="text" value="088865" />
+              </div>
+            </div>
+            <div>
+              <div class="field">
+                <label>Tgl Lahir</label>
+                <input data-hyura="tgl_lahir" id="f_tgl" type="text" value="18-10-1968 ( 58 Thn 1 Bln 23 Hr )" readonly />
+              </div>
+              <div class="field">
+                <label>Alamat</label>
+                <input type="text" value="CANDI, SIDOARJO, JAWA TIMUR" readonly />
+              </div>
+            </div>
+          </div>
+
+          <div class="tabs">
+            <div class="tab active">Dokumen Rekam Medis</div>
+            <div class="tab">Dokumen Terintegrasi</div>
+            <div class="tab">Diagnosa / Prosedur</div>
+            <div class="tab">Pemeriksaan Penunjang</div>
+            <div class="tab">Resep</div>
+            <div class="tab">Dokumen Lainnya</div>
+          </div>
+
+          <!-- Triase Dokter Card -->
+          <div class="card" style="margin-bottom:0">
+            <div class="card-bar">
+              <span>📄 DRM RI 06 R2 V2 - TRIASE &amp; PENGKAJIAN INSTALASI GAWAT DARURAT (IGD) - DOKTER</span>
+              <!-- Inline Hyura ON/OFF toggle mounts right here! -->
+              <div data-hyura-toggle-slot></div>
+            </div>
+
+            <div class="card-body">
+              <div class="grid-3">
+                <div class="field">
+                  <label style="width:90px">Tgl/Jam</label>
+                  <input type="text" value="10-12-2026 01:30" readonly />
+                </div>
+                <div class="field">
+                  <label style="width:100px">Unit Pelayanan</label>
+                  <select data-hyura="unit_pelayanan" id="f_unit">
+                    <option value="[10-12-2026] UNIT GAWAT DARURAT">[10-12-2026] UNIT GAWAT DARURAT</option>
+                    <option value="[10-12-2026] POLI PENYAKIT DALAM">[10-12-2026] POLI PENYAKIT DALAM</option>
+                    <option value="[10-12-2026] POLI PARU">[10-12-2026] POLI PARU</option>
+                    <option value="[10-12-2026] POLI JANTUNG">[10-12-2026] POLI JANTUNG</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label style="width:80px">Dokumen</label>
+                  <input data-hyura="dokumen_ehos" id="f_dok" type="text" value="DRM RI 06 R2 V2 - TRIASE & PENGKAJIAN INSTALASI GAWAT DARURAT (IGD) - DOKTER" readonly />
+                </div>
+              </div>
+
+              <div class="field" style="margin-top:8px">
+                <label>LEVEL TRIASE<span class="req">*</span></label>
+                <select id="f_triage" style="max-width:340px">
+                  <option>P1 - Resusitasi / Emergent (Merah)</option>
+                  <option selected>P2 - Urgent (Kuning)</option>
+                  <option>P3 - Non-Urgent (Hijau)</option>
+                  <option>Death On Arrival (DOA)</option>
+                </select>
+              </div>
+
+              <div class="field" style="align-items:flex-start">
+                <label style="padding-top:6px">Anamnesis<span class="req">*</span></label>
+                <textarea data-hyura="anamnesis" id="f_anamnesis" rows="3" placeholder="Ketik keluhan utama pasien... (Hyura akan otomatis mengaudit di background bila aktif)">Nyeri dada kiri seperti ditekan benda berat sejak 1 jam lalu, menjalar ke lengan kiri dan rahang, disertai keringat dingin dan mual</textarea>
+              </div>
+
+              <div class="section-divider">Tanda tanda vital</div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label>GCS — E<span class="req">*</span></label>
+                  <input data-hyura="gcs_e" id="f_e" type="number" min="0" max="4" value="4" />
+                </div>
+                <div class="field">
+                  <label>V<span class="req">*</span></label>
+                  <input data-hyura="gcs_v" id="f_v" type="number" min="0" max="5" value="5" />
+                </div>
+                <div class="field">
+                  <label>M<span class="req">*</span></label>
+                  <input data-hyura="gcs_m" id="f_m" type="number" min="0" max="6" value="6" />
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label>BB<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="bb_kg" id="f_bb" type="number" value="72" />
+                    <span>Kg</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>TB</label>
+                  <div class="input-unit">
+                    <input data-hyura="tb_cm" id="f_tb" type="number" value="168" />
+                    <span>Cm</span>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>TD - Sistolik<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="td_sistolik" id="f_sbp" type="number" value="165" />
+                    <span>mmHg</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>TD - Diastolik<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="td_diastolik" id="f_dbp" type="number" value="98" />
+                    <span>mmHg</span>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>Nadi<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="nadi" id="f_hr" type="number" value="108" />
+                    <span>x/menit</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Suhu<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="suhu" id="f_suhu" type="number" step="0.1" value="36.8" />
+                    <span>°C</span>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label>Pernafasan (RR)<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="respirasi" id="f_rr" type="number" value="23" />
+                    <span>x/menit</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>SpO2<span class="req">*</span></label>
+                  <div class="input-unit">
+                    <input data-hyura="saturasi_o2" id="f_spo2" type="number" value="95" />
+                    <span>%</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    function loadCase(type) {
+      const cases = {
+        sepsis: {
+          nama: "Agus Wijaya, Tn (L)", rm: "088901", tgl: "04-05-1964 ( 62 Thn )",
+          unit: "[10-12-2026] UNIT GAWAT DARURAT",
+          dok: "DRM RI 06 R2 V2 - TRIASE & PENGKAJIAN INSTALASI GAWAT DARURAT (IGD) - DOKTER",
+          anamnesis: "Sesak napas memberat sejak 2 hari, batuk berdahak kuning kehijauan, demam tinggi menggigil, tampak gelisah dan lemas",
+          e: 4, v: 4, m: 6, sbp: 88, dbp: 54, hr: 124, suhu: 39.2, rr: 28, spo2: 89
+        },
+        ska: {
+          nama: "Hendra Kusuma, Tn (L)", rm: "088912", tgl: "12-03-1968 ( 58 Thn )",
+          unit: "[10-12-2026] UNIT GAWAT DARURAT",
+          dok: "DRM RI 06 R2 V2 - TRIASE & PENGKAJIAN INSTALASI GAWAT DARURAT (IGD) - DOKTER",
+          anamnesis: "Nyeri dada kiri seperti ditekan benda berat sejak 1 jam lalu, menjalar ke lengan kiri dan rahang, disertai keringat dingin dan mual",
+          e: 4, v: 5, m: 6, sbp: 165, dbp: 98, hr: 108, suhu: 36.8, rr: 23, spo2: 95
+        },
+        dbd: {
+          nama: "Siti Rahmawati, Nn (P)", rm: "088945", tgl: "20-08-1999 ( 27 Thn )",
+          unit: "[10-12-2026] POLI PENYAKIT DALAM",
+          dok: "DRM RJ R3 V2 - PENGKAJIAN RAWAT JALAN - DOKTER",
+          anamnesis: "Demam tinggi mendadak sejak 4 hari lalu, nyeri kepala, nyeri belakang mata, mual muntah, nyeri ulu hati dan muncul bintik merah di lengan",
+          e: 4, v: 5, m: 6, sbp: 102, dbp: 70, hr: 106, suhu: 38.9, rr: 20, spo2: 98
+        }
+      };
+      const c = cases[type];
+      if (!c) return;
+      document.getElementById("f_nama").value = c.nama;
+      document.getElementById("f_rm").value = c.rm;
+      document.getElementById("f_tgl").value = c.tgl;
+      document.getElementById("f_unit").value = c.unit;
+      document.getElementById("f_dok").value = c.dok;
+      document.getElementById("f_anamnesis").value = c.anamnesis;
+      document.getElementById("f_e").value = c.e;
+      document.getElementById("f_v").value = c.v;
+      document.getElementById("f_m").value = c.m;
+      document.getElementById("f_sbp").value = c.sbp;
+      document.getElementById("f_dbp").value = c.dbp;
+      document.getElementById("f_hr").value = c.hr;
+      document.getElementById("f_suhu").value = c.suhu;
+      document.getElementById("f_rr").value = c.rr;
+      document.getElementById("f_spo2").value = c.spo2;
+      // Trigger input event so Hyura background audit detects changes automatically!
+      document.getElementById("f_anamnesis").dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  </script>
+
+  <!-- 1-Line Embed Hyura Floating Siri-Style Widget -->
+  <script src="/widget/hyura-widget.js"></script>
+</body>
+</html>

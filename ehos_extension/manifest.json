@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Hyura AI — EHOS Realtime Clinical Audit Assistant",
+  "version": "1.0.0",
+  "description": "Floating Siri-style realtime audit assistant (PPK/PNPK/CP) untuk SIMRS EHOS RS Pusura Candi.",
+  "icons": {
+    "128": "icon128.png"
+  },
+  "permissions": ["storage"],
+  "host_permissions": [
+    "http://192.168.30.9/*",
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["hyura-logo.png"],
+      "matches": ["http://192.168.30.9/*", "http://localhost:8000/*", "http://127.0.0.1:8000/*"]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://192.168.30.9/rekam_medis/*",
+        "http://192.168.30.9/*"
+      ],
+      "js": ["config.js", "hyura-widget.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

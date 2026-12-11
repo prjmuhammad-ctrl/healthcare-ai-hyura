@@ -1,0 +1,51 @@
+RESUME MEDIS PASIEN RAWAT INAP
+RUMAH SAKIT PUSURA CANDI
+
+No. Rekam Medis: RM-2026-088901
+Nama Pasien: Tn. Agus Wijaya
+Jenis Kelamin: Laki-laki
+No. BPJS: 0001928374651
+Kelas: II
+
+RAWAT INAP
+Tanggal Masuk: 01/12/2026
+Tanggal Keluar: 09/12/2026
+Ruangan: ICU Lt 2
+DPJP: dr. Ahmad Fauzi, Sp.PD
+Cara Keluar: Sembuh
+
+DIAGNOSIS UTAMA:
+Sepsis A41.9
+
+DIAGNOSIS SEKUNDER:
+- Pneumonia Komunitas J18.9
+- Diabetes Mellitus Tipe 2 E11.9
+- Acute Kidney Injury N17.9
+
+TINDAKAN:
+Pemasangan CVC 38.93
+
+TERAPI:
+- Meropenem 1000 mg IV 3x1
+- NaCl 0.9% 500 ml
+- Insulin Novorapid 3x6 IU SC
+
+PEMERIKSAAN LABORATORIUM:
+Hemoglobin: 10.4 g/dL
+Leukosit: 23500 /uL
+Trombosit: 112000 /uL
+GDS: 295 mg/dL
+Ureum: 98 mg/dL
+Kreatinin: 3.1 mg/dL
+CRP: 145 mg/L
+
+TANDA VITAL SAAT MASUK:
+TD: 88/54 mmHg
+Nadi: 124 x/menit
+Suhu: 39.2 C
+RR: 28 x/menit
+SpO2: 89%
+GCS: 14
+
+CATATAN KLINIS:
+Pasien masuk melalui IGD dengan keluhan sesak napas memberat sejak 2 hari, batuk berdahak kuning kehijauan, demam tinggi menggigil, dan lemas. Setelah perawatan 8 hari kondisi klinis membaik dan pasien dipulangkan untuk kontrol poli penyakit dalam.
