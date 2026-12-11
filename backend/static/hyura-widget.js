@@ -27,9 +27,11 @@
       debounceMs: 1400,
       defaultEnabled: false,
       defaultUseLlm: false,
+      fieldMap: {}, // Optional exact CSS selectors for EHOS CodeIgniter 2 fields
     },
     window.HYURA_CONFIG || {}
   );
+  CONFIG.fieldMap = Object.assign({}, CONFIG.fieldMap || {});
   if (!CONFIG.logoUrl) {
     CONFIG.logoUrl = `${CONFIG.apiBase}/widget/hyura-logo.png`;
   }
@@ -39,6 +41,7 @@
     enabled: localStorage.getItem("hyura_enabled") === "true" || CONFIG.defaultEnabled,
     useLlm: localStorage.getItem("hyura_use_llm") === "true" || CONFIG.defaultUseLlm,
     panelOpen: false,
+    inspectorOpen: false,
     status: "idle", // idle | auditing | completed | error
     lastPayloadHash: "",
     lastResult: null,
@@ -47,69 +50,168 @@
     activeJobId: null,
   };
 
-  // ── Smart EHOS DOM Field Reader ─────────────────────────────
+  // ── Smart EHOS DOM Field Reader (CI2 + iframe + AJAX Ready) ──
   function cleanText(s) {
     return (s || "").replace(/\s+/g, " ").trim();
   }
 
-  function findInputByLabel(patterns) {
-    // 1. Direct data-hyura attribute (used in demo or integrated EHOS)
-    for (const p of patterns) {
-      const direct = document.querySelector(`[data-hyura="${p}"]`);
-      if (direct) return direct;
-    }
-    // 2. Match by label text -> sibling/next control (Bootstrap horizontal form layout like EHOS)
-    const labelCandidates = document.querySelectorAll("label, td, th, span, div.control-label, div.col-form-label");
-    for (const el of labelCandidates) {
-      if (el.children.length > 2) continue;
-      const txt = cleanText(el.textContent).replace(/\*/g, "").toLowerCase();
-      if (!txt || txt.length > 48) continue;
-      const matched = patterns.some((p) => {
-        const pl = p.toLowerCase();
-        return txt === pl || (pl.length >= 4 && txt.includes(pl));
-      });
-      if (!matched) continue;
+  function getSearchDocuments(rootDoc = document, out = [], depth = 0) {
+    if (!rootDoc || depth > 3) return out;
+    out.push(rootDoc);
+    try {
+      const frames = rootDoc.querySelectorAll("iframe, frame");
+      for (const fr of frames) {
+        try {
+          const fdoc = fr.contentDocument || (fr.contentWindow && fr.contentWindow.document);
+          if (fdoc && !out.includes(fdoc)) {
+            getSearchDocuments(fdoc, out, depth + 1);
+          }
+        } catch (_) {
+          // Cross-origin frame — skip safely
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
 
-      // label[for]
-      if (el.tagName === "LABEL" && el.getAttribute("for")) {
-        const target = document.getElementById(el.getAttribute("for"));
-        if (target) return target;
-      }
-      // Next sibling element or inside parent row
-      let next = el.nextElementSibling;
-      for (let i = 0; i < 3 && next; i++, next = next.nextElementSibling) {
-        if (["INPUT", "TEXTAREA", "SELECT"].includes(next.tagName)) return next;
-        const inner = next.querySelector("input, textarea, select");
-        if (inner) return inner;
-      }
-      if (el.parentElement) {
-        const inner = el.parentElement.querySelector("input, textarea, select");
-        if (inner && inner !== el) return inner;
+  function isUsableControl(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    const tag = el.tagName;
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      return !["hidden", "submit", "button", "reset", "image", "file", "checkbox", "radio"].includes(t);
+    }
+    return false;
+  }
+
+  function readElementValue(el) {
+    if (!el) return "";
+    if (el.isContentEditable) {
+      return cleanText(el.innerText || el.textContent || "");
+    }
+    if (el.tagName === "SELECT") {
+      const opt = el.options[el.selectedIndex];
+      return cleanText((opt && opt.text) || el.value);
+    }
+    if (["INPUT", "TEXTAREA"].includes(el.tagName)) {
+      return cleanText(el.value);
+    }
+    return cleanText(el.innerText || el.textContent || "");
+  }
+
+  function queryFirstControl(container, excludeEl = null) {
+    if (!container) return null;
+    if (container !== excludeEl && isUsableControl(container)) return container;
+    const controls = container.querySelectorAll("input, textarea, select, [contenteditable='true']");
+    for (const c of controls) {
+      if (c !== excludeEl && isUsableControl(c)) return c;
+    }
+    return null;
+  }
+
+  function findInputByLabel(patterns, fieldKey = null) {
+    const docs = getSearchDocuments();
+
+    // 0. Exact CSS selector override from CONFIG.fieldMap (for EHOS CodeIgniter 2 calibration)
+    if (fieldKey && CONFIG.fieldMap && CONFIG.fieldMap[fieldKey]) {
+      const customSel = CONFIG.fieldMap[fieldKey];
+      for (const doc of docs) {
+        try {
+          const hit = doc.querySelector(customSel);
+          if (hit) return hit;
+        } catch (_) {}
       }
     }
-    // 3. Fallback by name/id/placeholder
-    const inputs = document.querySelectorAll("input, textarea, select");
-    for (const inp of inputs) {
-      const attr = `${inp.name || ""} ${inp.id || ""} ${inp.placeholder || ""}`.toLowerCase();
-      if (patterns.some((p) => p.length >= 3 && attr.includes(p.toLowerCase()))) {
-        return inp;
+
+    // 1. Direct data-hyura attribute (used in demo or integrated EHOS)
+    for (const doc of docs) {
+      for (const p of patterns) {
+        const direct = doc.querySelector(`[data-hyura="${p}"]`);
+        if (direct) return direct;
+      }
+    }
+
+    // 2. Match by label text -> sibling/next control (Bootstrap/CI2 horizontal & table form layout)
+    for (const doc of docs) {
+      const labelCandidates = doc.querySelectorAll("label, td, th, span, div.control-label, div.col-form-label");
+      for (const el of labelCandidates) {
+        if (el.children.length > 2) continue;
+        const txt = cleanText(el.textContent).replace(/[\*\:]/g, "").toLowerCase();
+        if (!txt || txt.length > 52) continue;
+        const matched = patterns.some((p) => {
+          const pl = p.toLowerCase();
+          return txt === pl || (pl.length >= 4 && txt.includes(pl));
+        });
+        if (!matched) continue;
+
+        // label[for]
+        if (el.tagName === "LABEL" && el.getAttribute("for")) {
+          const target = doc.getElementById(el.getAttribute("for"));
+          if (target && isUsableControl(target)) return target;
+        }
+        // Next sibling element(s) (common in CI2 <td>Label</td><td><input></td> or Bootstrap cols)
+        let next = el.nextElementSibling;
+        for (let i = 0; i < 3 && next; i++, next = next.nextElementSibling) {
+          const hit = queryFirstControl(next, el);
+          if (hit) return hit;
+        }
+        // Inside same parent container
+        if (el.parentElement) {
+          const inner = queryFirstControl(el.parentElement, el);
+          if (inner) return inner;
+        }
+      }
+    }
+
+    // 3. Fallback by name/id/placeholder across document + iframes
+    for (const doc of docs) {
+      const inputs = doc.querySelectorAll("input, textarea, select, [contenteditable='true']");
+      for (const inp of inputs) {
+        if (!isUsableControl(inp)) continue;
+        const attr = `${inp.name || ""} ${inp.id || ""} ${inp.placeholder || ""}`.toLowerCase();
+        if (patterns.some((p) => p.length >= 3 && attr.includes(p.toLowerCase()))) {
+          return inp;
+        }
       }
     }
     return null;
   }
 
-  function readVal(patterns) {
-    const el = findInputByLabel(patterns);
-    if (!el) return "";
-    if (el.tagName === "SELECT") {
-      const opt = el.options[el.selectedIndex];
-      return cleanText((opt && opt.text) || el.value);
+  function readStaticTextByLabel(patterns) {
+    // Fallback for CI2 patient header tables where Nama / No.RM / Tgl Lahir are plain <td> text
+    const docs = getSearchDocuments();
+    for (const doc of docs) {
+      const cells = doc.querySelectorAll("td, th, label, span");
+      for (const el of cells) {
+        if (el.children.length > 1) continue;
+        const txt = cleanText(el.textContent).replace(/[\*\:]/g, "").toLowerCase();
+        if (!txt || txt.length > 40) continue;
+        const matched = patterns.some((p) => {
+          const pl = p.toLowerCase();
+          return txt === pl || (pl.length >= 4 && txt.includes(pl));
+        });
+        if (!matched) continue;
+        let next = el.nextElementSibling;
+        for (let i = 0; i < 2 && next; i++, next = next.nextElementSibling) {
+          const val = cleanText(next.textContent).replace(/^:\s*/, "");
+          if (val && val !== ":" && val.length <= 120) return val;
+        }
+      }
     }
-    return cleanText(el.value);
+    return "";
   }
 
-  function readNum(patterns, isFloat = false) {
-    const raw = readVal(patterns).replace(",", ".");
+  function readVal(patterns, fieldKey = null, allowStaticFallback = false) {
+    const el = findInputByLabel(patterns, fieldKey);
+    if (el) return readElementValue(el);
+    if (allowStaticFallback) return readStaticTextByLabel(patterns);
+    return "";
+  }
+
+  function readNum(patterns, isFloat = false, fieldKey = null) {
+    const raw = readVal(patterns, fieldKey).replace(",", ".");
     if (raw === "") return null;
     const m = raw.match(/-?\d+(\.\d+)?/);
     if (!m) return null;
@@ -117,14 +219,23 @@
     return Number.isNaN(n) ? null : n;
   }
 
+  function readGcsComponent(patterns, fieldKey, maxVal) {
+    const n = readNum(patterns, false, fieldKey);
+    if (n === null || n < 0 || n > maxVal) return null;
+    return n;
+  }
+
   function extractEhosFormData() {
-    const namaRaw = readVal(["nama_pasien", "nama"]);
-    const noRm = readVal(["no_rm", "no.rm", "no rm", "rekam medis"]);
-    const tglLahirRaw = readVal(["tgl_lahir", "tgl lahir", "tanggal lahir"]);
-    const unitRaw = readVal(["unit_pelayanan", "unit pelayanan", "unit"]);
-    const dokumenRaw = readVal(["dokumen_ehos", "dokumen"]);
-    const anamnesis = readVal(["anamnesis", "keluhan_utama", "keluhan"]);
-    const riwayat = readVal(["riwayat_singkat", "riwayat penyakit", "riwayat"]);
+    const namaRaw = readVal(["nama_pasien", "nama pasien", "nama"], "nama_pasien", true);
+    const noRm = readVal(["no_rm", "no.rm", "no rm", "rekam medis", "norm"], "no_rm", true);
+    const tglLahirRaw = readVal(["tgl_lahir", "tgl lahir", "tanggal lahir"], "tgl_lahir", true);
+    const unitRaw = readVal(["unit_pelayanan", "unit pelayanan", "poliklinik", "poli", "ruangan", "unit"], "unit_pelayanan", true);
+    const dokumenRaw = readVal(["dokumen_ehos", "nama dokumen", "dokumen"], "dokumen_ehos", true);
+    const anamnesis = readVal(
+      ["anamnesis", "keluhan_utama", "keluhan utama", "keluhan", "subjektif", "subjective"],
+      "anamnesis"
+    );
+    const riwayat = readVal(["riwayat_singkat", "riwayat penyakit", "riwayat dahulu", "riwayat"], "riwayat_singkat");
 
     // Parse gender from "(L)" or "(P)" in EHOS Nama field
     let jk = null;
@@ -132,7 +243,7 @@
     else if (/\(P\)/i.test(namaRaw)) jk = "Perempuan";
 
     // Parse age from explicit usia input, "41 Thn 1 Bln 23 Hr", infant "8 Bln", or DD-MM-YYYY DOB
-    let usia = readNum(["usia_tahun", "umur", "usia"]);
+    let usia = readNum(["usia_tahun", "umur", "usia"], false, "usia_tahun");
     if (usia === null) {
       const ageMatch = tglLahirRaw.match(/(\d{1,3})\s*(?:thn|tahun)/i);
       if (ageMatch) {
@@ -171,7 +282,7 @@
     const unitLayanan = isIgd ? "igd" : "poli";
 
     // Visit ID from EHOS URL (/document_list/<visit_id>/<patient_id>)
-    let noKunjungan = readVal(["no_kunjungan_ehos", "no kunjungan"]);
+    let noKunjungan = readVal(["no_kunjungan_ehos", "no kunjungan", "no_reg", "no registrasi"], "no_kunjungan_ehos", true);
     if (!noKunjungan) {
       const urlMatch = window.location.pathname.match(/document_list\/(\d+)/);
       if (urlMatch) noKunjungan = `EHOS-${urlMatch[1]}`;
@@ -179,22 +290,37 @@
 
     // Logged-in EHOS user (top-right dropdown)
     let ehosUser = null;
-    const userCandidates = document.querySelectorAll(".navbar .dropdown-toggle, .user-menu, [data-hyura-user]");
-    for (const u of userCandidates) {
-      const t = cleanText(u.textContent);
-      if (t && t.length < 40) {
-        ehosUser = t;
-        break;
+    for (const doc of getSearchDocuments()) {
+      const userCandidates = doc.querySelectorAll(".navbar .dropdown-toggle, .user-menu, [data-hyura-user]");
+      for (const u of userCandidates) {
+        const t = cleanText(u.textContent);
+        if (t && t.length < 40) {
+          ehosUser = t;
+          break;
+        }
+      }
+      if (ehosUser) break;
+    }
+
+    // Blood pressure: support separate Sistolik/Diastolik OR combined CI2 input ("120/80")
+    let tdSistolik = readNum(["td_sistolik", "td - sistolik", "sistolik", "sistole"], false, "td_sistolik");
+    let tdDiastolik = readNum(["td_diastolik", "td - diastolik", "diastolik", "diastole"], false, "td_diastolik");
+    if (tdSistolik === null || tdDiastolik === null) {
+      const tdCombined = readVal(["td_gabungan", "tekanan darah", "tensi", "td"], "td_gabungan");
+      const bpMatch = tdCombined.match(/(\d{2,3})\s*\/\s*(\d{2,3})/);
+      if (bpMatch) {
+        if (tdSistolik === null) tdSistolik = parseInt(bpMatch[1], 10);
+        if (tdDiastolik === null) tdDiastolik = parseInt(bpMatch[2], 10);
       }
     }
 
-    const gcsE = readNum(["gcs_e", "e"]);
-    const gcsV = readNum(["gcs_v", "v"]);
-    const gcsM = readNum(["gcs_m", "m"]);
+    const gcsE = readGcsComponent(["gcs_e", "gcs - e", "gcs — e", "e"], "gcs_e", 4);
+    const gcsV = readGcsComponent(["gcs_v", "gcs - v", "v"], "gcs_v", 5);
+    const gcsM = readGcsComponent(["gcs_m", "gcs - m", "m"], "gcs_m", 6);
     const gcsTotal =
       gcsE !== null || gcsV !== null || gcsM !== null
         ? (gcsE || 0) + (gcsV || 0) + (gcsM || 0)
-        : readNum(["gcs"]) ?? 15;
+        : readNum(["gcs"], false, "gcs") ?? 15;
 
     return {
       unit_layanan: unitLayanan,
@@ -209,21 +335,52 @@
       dokumen_ehos: dokumenRaw || null,
       ehos_user: ehosUser,
       vital_signs: {
-        tekanan_darah_sistolik: readNum(["td_sistolik", "td - sistolik", "sistolik"]),
-        tekanan_darah_diastolik: readNum(["td_diastolik", "td - diastolik", "diastolik"]),
-        nadi: readNum(["nadi", "heart rate"]),
-        respirasi: readNum(["respirasi", "rr", "pernafasan", "pernapasan"]),
-        suhu: readNum(["suhu", "temperatur"], true),
-        saturasi_o2: readNum(["saturasi_o2", "spo2", "saturasi"], true),
+        tekanan_darah_sistolik: tdSistolik,
+        tekanan_darah_diastolik: tdDiastolik,
+        nadi: readNum(["nadi", "heart rate", "denyut nadi", "hr"], false, "nadi"),
+        respirasi: readNum(["respirasi", "pernafasan", "pernapasan", "frekuensi napas", "rr"], false, "respirasi"),
+        suhu: readNum(["suhu", "temperatur", "temp"], true, "suhu"),
+        saturasi_o2: readNum(["saturasi_o2", "spo2", "saturasi", "o2"], true, "saturasi_o2"),
         gcs: gcsTotal,
         gcs_e: gcsE,
         gcs_v: gcsV,
         gcs_m: gcsM,
-        bb_kg: readNum(["bb_kg", "bb"], true),
-        tb_cm: readNum(["tb_cm", "tb"], true),
+        bb_kg: readNum(["bb_kg", "berat badan", "bb"], true, "bb_kg"),
+        tb_cm: readNum(["tb_cm", "tinggi badan", "tb"], true, "tb_cm"),
       },
       use_llm: state.useLlm,
     };
+  }
+
+  function scanPageFieldsForCalibration() {
+    // Structural scan ONLY (no patient values!) to easily calibrate fieldMap in config.js for EHOS CI2
+    const docs = getSearchDocuments();
+    const lines = [
+      `URL: ${window.location.href}`,
+      `Accessible Documents (Main + Same-Origin Iframes): ${docs.length}`,
+      "",
+      "DETECTED FORM CONTROLS (tag | id | name | placeholder | nearby-label | frame):",
+    ];
+    docs.forEach((doc, docIdx) => {
+      const frameTag = docIdx === 0 ? "main" : `iframe#${docIdx}`;
+      const controls = doc.querySelectorAll("input, textarea, select, [contenteditable='true']");
+      for (const el of controls) {
+        if (!isUsableControl(el)) continue;
+        let lbl = "";
+        if (el.id) {
+          const l = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+          if (l) lbl = cleanText(l.textContent);
+        }
+        if (!lbl && el.parentElement && el.parentElement.previousElementSibling) {
+          lbl = cleanText(el.parentElement.previousElementSibling.textContent).slice(0, 36);
+        }
+        const tag = el.isContentEditable ? "CONTENTEDITABLE" : el.tagName;
+        lines.push(
+          `- ${tag} | id="${el.id || ""}" | name="${el.name || ""}" | ph="${(el.placeholder || "").slice(0, 28)}" | label="${lbl}" | ${frameTag}`
+        );
+      }
+    });
+    return lines.join("\n");
   }
 
   // ── Background Task API Runner ──────────────────────────────
@@ -788,7 +945,54 @@
     let panelHtml = "";
     if (state.panelOpen) {
       let bodyHtml = "";
-      if (state.status === "auditing") {
+      if (state.inspectorOpen) {
+        const snap = extractEhosFormData();
+        const v = snap.vital_signs || {};
+        const docCount = getSearchDocuments().length;
+        const rows = [
+          ["Nama Pasien", snap.nama_pasien],
+          ["No. RM", snap.no_rekam_medis],
+          ["Usia (Thn)", snap.usia_tahun !== null ? `${snap.usia_tahun} thn (${snap.usia_tahun < 18 ? "Anak/Remaja" : "Dewasa"})` : null],
+          ["Unit / Poli", `${(snap.unit_layanan || "").toUpperCase()} · ${snap.poli_tujuan || "-"}`],
+          ["Anamnesis / Keluhan*", snap.keluhan_utama || null],
+          ["TD (mmHg)", v.tekanan_darah_sistolik !== null || v.tekanan_darah_diastolik !== null ? `${v.tekanan_darah_sistolik ?? "-"}/${v.tekanan_darah_diastolik ?? "-"}` : null],
+          ["Nadi (x/mnt)", v.nadi],
+          ["RR (x/mnt)", v.respirasi],
+          ["Suhu (°C)", v.suhu],
+          ["SpO2 (%)", v.saturasi_o2],
+          ["GCS", v.gcs !== null ? `${v.gcs}${v.gcs_e !== null ? ` (E${v.gcs_e}V${v.gcs_v}M${v.gcs_m})` : ""}` : null],
+          ["BB / TB", v.bb_kg !== null || v.tb_cm !== null ? `${v.bb_kg ?? "-"} kg / ${v.tb_cm ?? "-"} cm` : null],
+        ];
+        const rowsHtml = rows
+          .map(([label, val]) => {
+            const ok = val !== null && val !== undefined && String(val).trim() !== "";
+            return `
+              <div style="display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:12px">
+                <span style="color:#475569;font-weight:600">${ok ? "✅" : "❌"} ${escapeHtml(label)}</span>
+                <span style="color:${ok ? "#0f172a" : "#dc2626"};text-align:right;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(ok ? String(val) : "Belum terbaca")}">
+                  ${escapeHtml(ok ? String(val) : "Belum terbaca")}
+                </span>
+              </div>`;
+          })
+          .join("");
+
+        bodyHtml = `
+          <div class="alert-card low" style="margin-bottom:10px">
+            <strong>🔍 Mode Kalibrasi EHOS (CodeIgniter 2)</strong><br/>
+            Halaman &amp; iframe terbaca: <strong>${docCount} dokumen</strong> · Server AI: <code>${escapeHtml(CONFIG.apiBase)}</code>
+          </div>
+          <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;margin-bottom:10px">
+            ${rowsHtml}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn-primary" id="hyura-inspect-refresh">🔄 Refresh Pembacaan</button>
+            <button class="btn-secondary" id="hyura-copy-calib">📋 Salin Struktur Field CI2</button>
+          </div>
+          <div class="disclaimer">
+            💡 Jika ada field bertanda ❌ di EHOS live, klik <strong>Salin Struktur Field CI2</strong> (hanya menyalin <code>id</code>/<code>name</code> input, tanpa data pasien) lalu masukkan selectornya ke <code>fieldMap</code> di <code>ehos_extension/config.js</code>.
+          </div>
+        `;
+      } else if (state.status === "auditing") {
         bodyHtml = `
           <div style="text-align:center;padding:32px 12px">
             <div style="font-size:32px;margin-bottom:8px">⚡</div>
@@ -889,7 +1093,12 @@
                 AI Ollama
               </label>
             </div>
-            <button class="btn-primary" id="hyura-run-now">⚡ Audit Sekarang</button>
+            <div style="display:flex;gap:6px;align-items:center">
+              <button class="btn-secondary" id="hyura-toggle-inspect" title="Cek field EHOS yang terbaca Hyura">
+                ${state.inspectorOpen ? "⬅️ Hasil Audit" : "🔍 Cek Data"}
+              </button>
+              <button class="btn-primary" id="hyura-run-now">⚡ Audit Sekarang</button>
+            </div>
           </div>
           <div class="panel-body">${bodyHtml}</div>
           <div class="panel-footer">
@@ -995,12 +1204,37 @@
     const runBtn = shadow.getElementById("hyura-run-now");
     if (runBtn) {
       runBtn.addEventListener("click", () => {
+        state.inspectorOpen = false;
         if (!state.enabled) {
           state.enabled = true;
           localStorage.setItem("hyura_enabled", "true");
           syncInlineToggle();
         }
         runBackgroundAudit(true);
+      });
+    }
+
+    const inspectToggle = shadow.getElementById("hyura-toggle-inspect");
+    if (inspectToggle) {
+      inspectToggle.addEventListener("click", () => {
+        state.inspectorOpen = !state.inspectorOpen;
+        render();
+      });
+    }
+
+    const inspectRefresh = shadow.getElementById("hyura-inspect-refresh");
+    if (inspectRefresh) {
+      inspectRefresh.addEventListener("click", () => render());
+    }
+
+    const copyCalibBtn = shadow.getElementById("hyura-copy-calib");
+    if (copyCalibBtn) {
+      copyCalibBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(scanPageFieldsForCalibration());
+          copyCalibBtn.textContent = "✅ Struktur Field Tersalin!";
+          setTimeout(() => { copyCalibBtn.textContent = "📋 Salin Struktur Field CI2"; }, 2200);
+        } catch (_) {}
       });
     }
 
@@ -1016,17 +1250,40 @@
     }
   }
 
-  // Listen to EHOS form changes for background auto-audit
-  document.addEventListener("input", (e) => {
-    if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) {
-      scheduleBackgroundAudit();
+  // Listen to EHOS form changes across main document + same-origin iframes (CI2 AJAX ready)
+  const boundDocs = new WeakSet();
+  function bindDocFormListeners(doc) {
+    if (!doc || boundDocs.has(doc)) return;
+    boundDocs.add(doc);
+    const onFieldEdit = (e) => {
+      if (e.target && isUsableControl(e.target)) {
+        scheduleBackgroundAudit();
+      }
+    };
+    doc.addEventListener("input", onFieldEdit, true);
+    doc.addEventListener("change", onFieldEdit, true);
+  }
+
+  function attachAllFrameListeners() {
+    for (const doc of getSearchDocuments()) {
+      bindDocFormListeners(doc);
+      try {
+        doc.querySelectorAll("iframe, frame").forEach((fr) => {
+          if (!fr.dataset.hyuraBound) {
+            fr.dataset.hyuraBound = "1";
+            fr.addEventListener("load", () => attachAllFrameListeners());
+          }
+        });
+      } catch (_) {}
     }
-  });
-  document.addEventListener("change", (e) => {
-    if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) {
-      scheduleBackgroundAudit();
-    }
-  });
+  }
+  attachAllFrameListeners();
+
+  // Watch for dynamically injected CI2 AJAX forms / iframes
+  try {
+    const mo = new MutationObserver(() => attachAllFrameListeners());
+    mo.observe(document.body, { childList: true, subtree: true });
+  } catch (_) {}
 
   window.addEventListener("resize", () => render());
 
