@@ -215,3 +215,51 @@ class TestHyuraParsingAndPersistence:
         assert engine.classify_guideline_target_age("PNPK Tatalaksana Infeksi Dengue Anak dan Remaja") == "anak"
         assert engine.classify_guideline_target_age("PPK Demam Berdarah Dengue - DBD (A91)") == "umum"
         assert engine.classify_guideline_target_age("PPK Pneumonia Dewasa (J18.9)") == "dewasa"
+
+    def test_clinical_card_store_and_pdf_noise_filtering(self, tmp_path):
+        from backend.core.models import ClinicalCard
+        from backend.db.clinical_card_store import ClinicalCardStore
+
+        card_store = ClinicalCardStore(db_path=str(tmp_path / "cards.db"))
+        card = ClinicalCard(
+            regulation_id="reg-dengue-anak",
+            nama_diagnosis="Infeksi Dengue Anak dan Remaja",
+            kode_icd10="A91",
+            target_usia="anak",
+            diagnosis_banding=["Demam Tifoid (A01.0)", "Chikungunya (A92.0)"],
+            pemeriksaan_lanjutan=["Darah perifer lengkap serial (Hb, Ht, Leukosit, Trombosit)", "NS1 Antigen hari 1-3"],
+            rekomendasi_terapi=["Terapi cairan kristaloid sesuai berat badan anak", "Parasetamol 10-15 mg/kgBB/kali"],
+            checklist_klaim_bpjs=["Lampirkan hasil trombosit & hematokrit serial"],
+            verified_by_rs=True,
+            updated_by="admin",
+        )
+        card_store.save_card(card)
+
+        fetched = card_store.get_card("reg-dengue-anak")
+        assert fetched is not None
+        assert fetched.kode_icd10 == "A91"
+        assert fetched.verified_by_rs is True
+        assert fetched.target_usia == "anak"
+
+        statuses = card_store.list_card_statuses()
+        assert statuses["reg-dengue-anak"]["verified_by_rs"] is True
+        assert statuses["reg-dengue-anak"]["kode_icd10"] == "A91"
+
+        # Verify PDF sentence reconstruction drops captions/Bab I noise and keeps clean clinical sentences
+        noisy_chunks = [
+            "BAB III\nGambar 3. Masalah klinis selama fase perjalanan penyakit dengue\n"
+            "Sumber: WHO. Dengue guidelines for diagnosis, treatment and control, 2009.\n"
+            "Belum semua tenaga kesehatan mampu mengidentifikasi dengue secara dini.\n"
+            "Pemeriksaan darah perifer lengkap serial dilakukan untuk memantau penurunan trombosit dan kenaikan hematokrit pada anak.\n"
+            "dengan terjadinya edema paru dan gagal jantung."
+        ]
+        cleaned = engine._reconstruct_pdf_sentences(noisy_chunks)
+        assert len(cleaned) == 1
+        assert "darah perifer lengkap serial" in cleaned[0].lower()
+
+        # Safe ICD-10 extractor must not pick random non-ICD codes from PDF body
+        assert engine._extract_icd10_safe("PNPK Infeksi Dengue Anak", "Lihat Gambar P11 dan Tabel S74.") is None
+        assert engine._extract_icd10_safe("PPK DBD (A91)", "Kode ICD-10: A91") == "A91"
+
+        assert card_store.delete_card("reg-dengue-anak") is True
+        assert card_store.get_card("reg-dengue-anak") is None

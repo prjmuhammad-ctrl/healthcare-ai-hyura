@@ -34,6 +34,8 @@ from backend.core.models import (
     AuditRequest,
     ChatRequest,
     ChatResponse,
+    ClinicalCard,
+    ClinicalCardUpdate,
     DocumentType,
     HyuraJobStatus,
     HyuraRequest,
@@ -42,6 +44,7 @@ from backend.core.models import (
     RegulationSearchRequest,
     RegulationType,
 )
+from backend.db.clinical_card_store import clinical_card_store
 from backend.db.hyura_store import hyura_store
 from backend.ingestion.regulation_pipeline import ingestion_pipeline
 from backend.ocr.pipeline import document_cleaner, ocr_pipeline
@@ -320,11 +323,20 @@ async def upload_regulation(
     if not result["success"]:
         raise HTTPException(status_code=500, detail=f"Gagal indexing regulasi: {result.get('error')}")
 
+    # Auto-generate draft Clinical Card from section-targeted chunks for review/verification
+    draft_card = hyura_engine.extract_clinical_card(
+        regulation_id=reg_id,
+        nama_regulasi=nama_regulasi,
+    )
+    draft_card.updated_by = current_user["username"]
+    clinical_card_store.save_card(draft_card)
+
     return {
         "success": True,
         "regulation_id": reg_id,
         "nama_regulasi": nama_regulasi,
         "chunk_count": result["chunk_count"],
+        "clinical_card": draft_card.model_dump(mode="json"),
         "message": f"Regulasi '{nama_regulasi}' berhasil diindeks dengan {result['chunk_count']} chunk.",
     }
 
@@ -398,11 +410,67 @@ async def list_regulations(
 ):
     """Daftar seluruh dokumen regulasi (upload & sample) yang terindeks di Knowledge Base."""
     regs = vector_db.list_regulations()
+    card_statuses = clinical_card_store.list_card_statuses()
+    for r in regs:
+        st_card = card_statuses.get(r["regulation_id"], {})
+        r["has_clinical_card"] = bool(st_card.get("has_card", False))
+        r["verified_by_rs"] = bool(st_card.get("verified_by_rs", False))
+        r["target_usia"] = st_card.get("target_usia") or hyura_engine.classify_guideline_target_age(
+            r.get("nama_regulasi", "")
+        )
+        r["kode_icd10"] = st_card.get("kode_icd10")
     return {
         "regulations": regs,
         "total_documents": len(regs),
         "total_chunks": sum(r.get("chunk_count", 0) for r in regs),
     }
+
+
+@app.get("/regulations/{regulation_id}/clinical-card", response_model=ClinicalCard, tags=["Regulations"])
+async def get_regulation_clinical_card(
+    regulation_id: str,
+    regenerate: bool = False,
+    current_user: dict = Depends(require_permission("regulation:read")),
+):
+    """Ambil Kartu Klinis terstruktur milik regulasi (atau ekstrak otomatis dari chunk bila belum tersimpan)."""
+    if not regenerate:
+        existing = clinical_card_store.get_card(regulation_id)
+        if existing:
+            return existing
+    regs = {r["regulation_id"]: r for r in vector_db.list_regulations()}
+    meta = regs.get(regulation_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Regulasi tidak ditemukan di Knowledge Base")
+    draft = hyura_engine.extract_clinical_card(
+        regulation_id=regulation_id,
+        nama_regulasi=meta.get("nama_regulasi", "PPK/PNPK RS"),
+    )
+    return draft
+
+
+@app.put("/regulations/{regulation_id}/clinical-card", response_model=ClinicalCard, tags=["Regulations"])
+async def save_regulation_clinical_card(
+    regulation_id: str,
+    payload: ClinicalCardUpdate,
+    current_user: dict = Depends(require_permission("audit:write")),
+):
+    """Simpan & verifikasi Kartu Klinis PPK/PNPK agar Hyura 100% akurat tanpa halusinasi."""
+    regs = {r["regulation_id"]: r for r in vector_db.list_regulations()}
+    if regulation_id not in regs:
+        raise HTTPException(status_code=404, detail="Regulasi tidak ditemukan di Knowledge Base")
+    card = ClinicalCard(
+        regulation_id=regulation_id,
+        nama_diagnosis=payload.nama_diagnosis.strip(),
+        kode_icd10=payload.kode_icd10.strip().upper() if payload.kode_icd10 and payload.kode_icd10.strip() else None,
+        target_usia=payload.target_usia,
+        diagnosis_banding=[x.strip() for x in payload.diagnosis_banding if x.strip()],
+        pemeriksaan_lanjutan=[x.strip() for x in payload.pemeriksaan_lanjutan if x.strip()],
+        rekomendasi_terapi=[x.strip() for x in payload.rekomendasi_terapi if x.strip()],
+        checklist_klaim_bpjs=[x.strip() for x in payload.checklist_klaim_bpjs if x.strip()],
+        verified_by_rs=payload.verified_by_rs,
+        updated_by=current_user["username"],
+    )
+    return clinical_card_store.save_card(card)
 
 
 @app.delete("/regulations/{regulation_id}", tags=["Regulations"])
@@ -414,6 +482,7 @@ async def delete_regulation(
     deleted_chunks = vector_db.delete_regulation(regulation_id)
     if deleted_chunks == 0:
         raise HTTPException(status_code=404, detail="Regulasi tidak ditemukan di Knowledge Base")
+    clinical_card_store.delete_card(regulation_id)
     # Also remove stored file if present
     for stored in Path(settings.regulations_dir).glob(f"reg_{regulation_id}.*"):
         try:

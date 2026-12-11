@@ -13,6 +13,7 @@ from loguru import logger
 
 from backend.core.llm_client import ollama_client
 from backend.core.models import (
+    ClinicalCard,
     DiagnosisRecommendation,
     HyuraRequest,
     HyuraResponse,
@@ -21,6 +22,7 @@ from backend.core.models import (
     RiskLevel,
     VitalAlert,
 )
+from backend.db.clinical_card_store import clinical_card_store
 from backend.retrieval.vector_store import embedding_manager, vector_db
 
 
@@ -390,10 +392,16 @@ class HyuraEngine:
         # Apply age-group alignment scoring (Anak/Remaja <18 vs Dewasa >=18)
         candidates: List[Dict[str, Any]] = []
         for doc in docs_by_key.values():
-            target_age = self.classify_guideline_target_age(
-                doc.get("nama_regulasi", ""), doc.get("content", "")
-            )
+            reg_id = doc.get("regulation_id", "")
+            saved_card = clinical_card_store.get_card(reg_id) if reg_id else None
+            if saved_card and saved_card.target_usia:
+                target_age = saved_card.target_usia
+            else:
+                target_age = self.classify_guideline_target_age(
+                    doc.get("nama_regulasi", ""), doc.get("content", "")
+                )
             doc["target_usia"] = target_age
+            doc["has_verified_card"] = bool(saved_card and saved_card.verified_by_rs)
             base_score = float(doc.get("relevance_score", 0.0))
             adjusted = base_score
             if resolved_age == "anak":
@@ -436,155 +444,294 @@ class HyuraEngine:
 
         return selected
 
-    # ── Grounded PPK Parser (Deterministic Fallback / Baseline) ──
+    # ── Grounded PPK Parser & Section-Targeted PDF Extractor ──
+    _EXPLICIT_ICD_RE = re.compile(
+        r"(?:\bICD[\s\-]*10?\s*[:\-]?\s*|\()([A-Z]\d{2}(?:\.\d{1,2})?)(?:\s*[/,\)]|\b)",
+        re.IGNORECASE,
+    )
+    _NOISE_PHRASES = (
+        "daftar isi", "daftar pustaka", "halaman ", "tabel ", "gambar ", "sumber:",
+        "kementerian kesehatan", "menteri kesehatan", "menimbang", "mengingat", "menetapkan",
+        "keputusan menteri", "belum semua", "sarana dan prasarana", "seluruh fasilitas pelayanan kesehatan",
+        "fasilitas pelayanan kesehatan memiliki", "latar belakang", "pendahuluan",
+        "tujuan umum", "tujuan khusus", "ruang lingkup", "metodologi", "peringkat bukti",
+        "derajat rekomendasi", "kata pengantar", "tim penyusun", "kontributor", "singkatan",
+        "http://", "https://", "www.", "et al", "who.", "world health organization",
+    )
+
+    def _clean_diagnosis_title(self, nama_doc: str) -> str:
+        dx_name = re.sub(r"^(?:PPK|PNPK|Clinical\s+Pathway|CP)\s*[:\-]?\s*", "", nama_doc, flags=re.IGNORECASE)
+        dx_name = re.sub(r"\s*\(\s*[A-Z]\d{2}[^\)]*\)\s*", " ", dx_name)
+        dx_name = re.sub(r"\s*[\-\–]\s*(?:RS|20\d{2}|ICD.*).*$", "", dx_name, flags=re.IGNORECASE).strip()
+        return dx_name or nama_doc
+
+    def _extract_icd10_safe(self, nama_doc: str, full_text: str) -> Optional[str]:
+        """Extract ICD-10 only from title parentheses or explicit ICD-10 context (avoids figure/table codes)."""
+        m = self._EXPLICIT_ICD_RE.search(nama_doc or "")
+        if m:
+            return m.group(1).upper()
+        # Check explicit 'ICD-10' mentions anywhere in document
+        m_icd = re.search(r"ICD[\s\-]*10?\s*[:\-]?\s*\(?([A-Z]\d{2}(?:\.\d{1,2})?)\)?", full_text or "", re.IGNORECASE)
+        if m_icd:
+            return m_icd.group(1).upper()
+        # Check criteria header line in structured PPKs (e.g. "KRITERIA DIAGNOSIS & KELUHAN (A91):")
+        m_crit = re.search(
+            r"(?:KRITERIA\s+DIAGNOSIS|DIAGNOSIS\s+UTAMA)[^\n]{0,60}\(([A-Z]\d{2}(?:\.\d{1,2})?)",
+            (full_text or "")[:2000],
+            re.IGNORECASE,
+        )
+        if m_crit:
+            return m_crit.group(1).upper()
+        return None
+
     def _extract_bullets(self, text: str, header_patterns: List[str], max_items: int = 6) -> List[str]:
+        """
+        Strict start-of-line section bullet extractor for structured PPK/PNPK/CP templates.
+        Requires the section header to sit on its own line AND lines beneath to be genuine bullets/items,
+        preventing false matches inside narrative paragraphs of long Kemenkes PDFs.
+        """
         for pat in header_patterns:
             m = re.search(
-                rf"(?:{pat})[^\n]*\n(.*?)(?:\n\s*(?:BAB\s+[IVX]+|KRITERIA|DIAGNOSIS|PEMERIKSAAN|TERAPI|TATALAKSANA|DOKUMENTASI|BUNDLE|PENILAIAN|Pasal\s+\d+)\b|\Z)",
+                rf"(?im)^\s*(?:{pat})\s*[:\-]?\s*$\n(.*?)(?:\n\s*(?:BAB\s+[IVX]+|KRITERIA|DIAGNOSIS|PEMERIKSAAN|TERAPI|TATALAKSANA|DOKUMENTASI|BUNDLE|PENILAIAN|Pasal\s+\d+)\b|\Z)",
                 text,
-                re.IGNORECASE | re.DOTALL,
+                re.DOTALL,
             )
-            if m:
-                block = m.group(1)
-                items = []
-                for line in block.splitlines():
-                    cleaned = re.sub(r"^[\s\-\*\•\d\.\)\(a-zA-Z]+(?=\s)", "", line.strip())
-                    # Keep meaningful lines
-                    raw_line = re.sub(r"^[\-\*\•]\s*", "", line.strip())
-                    raw_line = re.sub(r"^(?:\d+[\.\)]|[a-zA-Z][\.\)])\s+", "", raw_line)
-                    candidate = raw_line if len(raw_line) >= len(cleaned) else cleaned
-                    candidate = candidate.strip()
-                    if len(candidate) >= 6 and not candidate.isupper():
-                        items.append(candidate)
-                if items:
-                    return items[:max_items]
+            if not m:
+                continue
+            block = m.group(1)
+            bullet_items: List[str] = []
+            for line in block.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if re.match(r"^(?:[\-\*\•]|\d+[\.\)]|[a-zA-Z][\.\)])\s+", stripped):
+                    item = re.sub(r"^(?:[\-\*\•]|\d+[\.\)]|[a-zA-Z][\.\)])\s+", "", stripped).strip()
+                    if len(item) >= 6 and not item.isupper():
+                        bullet_items.append(item)
+            if bullet_items:
+                return bullet_items[:max_items]
         return []
 
-    def _extract_keyword_sentences(self, text: str, keywords: List[str], max_items: int = 5) -> List[str]:
-        """Fallback extractor for long official Kemenkes PNPK PDFs without strict bullet headers."""
-        if not text:
-            return []
-        # Normalize line breaks inside paragraphs while splitting on sentence boundaries
-        cleaned = re.sub(r"\[Halaman\s+\d+\]", " ", text)
-        cleaned = re.sub(r"\s+", " ", cleaned)
-        sentences = re.split(r"(?<=[\.\!\?])\s+", cleaned)
-        picked: List[str] = []
+    def _reconstruct_pdf_sentences(self, chunks: List[str]) -> List[str]:
+        """Join PDF line-wraps into clean, complete Indonesian sentences and drop headers/tables/captions."""
+        sentences: List[str] = []
+        for raw in chunks:
+            if not raw:
+                continue
+            lines = []
+            short_line_count = 0
+            total_nonempty = 0
+            for ln in raw.splitlines():
+                s = ln.strip()
+                if not s:
+                    continue
+                total_nonempty += 1
+                if len(s) < 28:
+                    short_line_count += 1
+                # Drop standalone PDF headers / page markers / figure & table captions
+                if re.match(r"^(\[Halaman\s+\d+\]|BAB\s+[IVXLCDM]+|Bagian\s+\w+|Gambar\s+\d+|Tabel\s+\d+|Sumber\s*:|\d{1,3})$", s, re.IGNORECASE):
+                    continue
+                if s.lower().startswith(("sumber:", "gambar ", "tabel ", "catatan:", "modifikasi")):
+                    continue
+                lines.append(s)
+
+            # Skip chunks that are mostly narrow table cells (e.g. >65% very short lines)
+            if total_nonempty >= 8 and (short_line_count / total_nonempty) > 0.65:
+                continue
+
+            joined = re.sub(r"-\s+", "", " ".join(lines))
+            joined = re.sub(r"\s+", " ", joined).strip()
+            for sent in re.split(r"(?<=[\.\!\?])\s+", joined):
+                s = sent.strip()
+                # Must start with an uppercase letter (rules out broken mid-sentence chunks)
+                if not s or not s[0].isupper():
+                    continue
+                if len(s) < 42 or len(s) > 280:
+                    continue
+                if not s.endswith((".", "!", "?")):
+                    continue
+                s_lower = s.lower()
+                if any(bad in s_lower for bad in self._NOISE_PHRASES):
+                    continue
+                # Reject sentences with too many stray numbers/table metrics
+                if len(re.findall(r"\b\d+\b", s)) > 10:
+                    continue
+                sentences.append(s)
+        return sentences
+
+    def _pick_section_sentences(
+        self,
+        chunks: List[str],
+        positive_keywords: List[str],
+        action_keywords: List[str],
+        max_items: int = 4,
+    ) -> List[str]:
+        """Rank reconstructed clinical sentences from targeted PDF chunks by clinical actionability."""
+        sentences = self._reconstruct_pdf_sentences(chunks)
+        scored: List[Tuple[int, str]] = []
         seen = set()
-        for sent in sentences:
-            s = sent.strip()
-            if len(s) < 35 or len(s) > 260:
-                continue
+        for s in sentences:
             s_lower = s.lower()
-            if any(bad in s_lower for bad in ("daftar isi", "halaman ", "bab ", "tabel ", "gambar ", "kementerian kesehatan", "menetapkan")):
-                continue
-            score = sum(1 for kw in keywords if kw in s_lower)
-            if score >= 2:
-                norm_key = s_lower[:60]
-                if norm_key not in seen:
-                    seen.add(norm_key)
-                    picked.append((score, s))
-        picked.sort(key=lambda x: x[0], reverse=True)
-        return [s for _, s in picked[:max_items]]
+            pos_hits = sum(1 for kw in positive_keywords if kw in s_lower)
+            act_hits = sum(1 for kw in action_keywords if kw in s_lower)
+            if pos_hits >= 2 or (pos_hits >= 1 and act_hits >= 1):
+                key = s_lower[:55]
+                if key not in seen:
+                    seen.add(key)
+                    scored.append((pos_hits * 2 + act_hits * 3, s))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [s for _, s in scored[:max_items]]
+
+    def extract_clinical_card(
+        self,
+        regulation_id: str,
+        nama_regulasi: str,
+        full_text: str = "",
+    ) -> ClinicalCard:
+        """
+        Build a structured ClinicalCard from a PPK/PNPK/CP regulation.
+        - Uses strict start-of-line bullet parsing for clean PPK templates.
+        - Uses Section-Targeted RAG chunk search + PDF sentence reconstruction for long Kemenkes PDFs.
+        """
+        text = full_text or vector_db.get_regulation_full_text(regulation_id)
+        dx_name = self._clean_diagnosis_title(nama_regulasi)
+        icd_code = self._extract_icd10_safe(nama_regulasi, text)
+        target_usia = self.classify_guideline_target_age(nama_regulasi, text)
+
+        # 1. Try strict structured bullets first (instant & exact for formatted PPK/CP documents)
+        workup = self._extract_bullets(
+            text,
+            [
+                r"PEMERIKSAAN\s+LANJUTAN",
+                r"PEMERIKSAAN\s+PENUNJANG(?:\s+WAJIB)?",
+                r"PEMERIKSAAN\s+LABORATORIUM",
+                r"2\.2\s+Pemeriksaan\s+Penunjang(?:\s+Wajib)?",
+            ],
+            max_items=6,
+        )
+        therapy = self._extract_bullets(
+            text,
+            [
+                r"TERAPI\s*/?\s*TATALAKSANA",
+                r"TATALAKSANA\s+AWAL",
+                r"3\.1\s+Antibiotik(?:\s+Empiris)?",
+                r"BUNDLE\s+SEPSIS",
+                r"BAB\s+III\s*-\s*TERAPI",
+            ],
+            max_items=6,
+        )
+        bpjs_checks = self._extract_bullets(
+            text,
+            [
+                r"DOKUMENTASI\s+(?:WAJIB|KLAIM\s+BPJS)",
+                r"SYARAT\s+KLAIM\s+BPJS",
+            ],
+            max_items=5,
+        )
+        diff_mentions = self._extract_bullets(text, [r"DIAGNOSIS\s+BANDING"], max_items=4)
+
+        # 2. Section-Targeted RAG fallback for long official PDFs (e.g. Kemenkes PNPK)
+        if not workup and regulation_id:
+            lab_query = (
+                f"{dx_name} pemeriksaan laboratorium penunjang darah perifer lengkap hematokrit "
+                "trombosit leukosit NS1 IgM IgG serologi radiologi foto toraks EKG troponin laktat kultur"
+            )
+            lab_chunks = [
+                c["content"] for c in vector_db.search_within_regulation(regulation_id, lab_query, top_k=10)
+            ]
+            workup = self._pick_section_sentences(
+                lab_chunks,
+                positive_keywords=[
+                    "pemeriksaan", "laboratorium", "darah", "hematokrit", "trombosit", "leukosit",
+                    "ns1", "igm", "igg", "serologi", "antigen", "pcr", "foto toraks", "usg",
+                    "ekg", "troponin", "laktat", "kultur", "agd", "sgot", "sgpt", "ureum", "kreatinin",
+                ],
+                action_keywords=[
+                    "dilakukan", "diperiksa", "dianjurkan", "direkomendasikan", "serial",
+                    "pemantauan", "wajib", "segera", "konfirmasi", "menilai", "mendeteksi",
+                ],
+                max_items=5,
+            )
+
+        if not therapy and regulation_id:
+            tx_query = (
+                f"{dx_name} tata laksana tatalaksana terapi cairan kristaloid ringer laktat NaCl "
+                "ml/kgBB dosis parasetamol antipiretik antibiotik oksigen resusitasi rawat inap"
+            )
+            tx_chunks = [
+                c["content"] for c in vector_db.search_within_regulation(regulation_id, tx_query, top_k=12)
+            ]
+            therapy = self._pick_section_sentences(
+                tx_chunks,
+                positive_keywords=[
+                    "cairan", "kristaloid", "koloid", "ringer", "nacl", "parasetamol", "paracetamol",
+                    "antipiretik", "antibiotik", "oksigen", "infus", "bolus", "resusitasi",
+                    "ml/kg", "mg/kg", "dosis", "rawat inap", "antiemetik", "vasopressor", "aspirin",
+                    "salbutamol", "nebulisasi", "insulin", "amlodipine", "captopril", "omeprazole",
+                ],
+                action_keywords=[
+                    "diberikan", "pemberian", "tata laksana", "tatalaksana", "terapi", "dosis",
+                    "hindari", "target", "pantau", "evaluasi", "segera", "indikasi", "dianjurkan",
+                ],
+                max_items=5,
+            )
+
+        if not bpjs_checks:
+            bpjs_checks = [
+                "Dokumentasikan anamnesis, TTV lengkap, usia/BB pasien, serta hasil pemeriksaan penunjang yang relevan.",
+                "Cantumkan kode ICD-10 sesuai diagnosis akhir dan catat terapi/monitoring yang diberikan DPJP.",
+            ]
+
+        return ClinicalCard(
+            regulation_id=regulation_id,
+            nama_diagnosis=dx_name,
+            kode_icd10=icd_code,
+            target_usia=target_usia,
+            diagnosis_banding=diff_mentions,
+            pemeriksaan_lanjutan=workup or ["Belum terekstrak otomatis — lengkapi melalui editor Kartu Klinis di menu Upload Regulasi."],
+            rekomendasi_terapi=therapy or ["Belum terekstrak otomatis — lengkapi melalui editor Kartu Klinis di menu Upload Regulasi."],
+            checklist_klaim_bpjs=bpjs_checks,
+            verified_by_rs=False,
+        )
 
     def _build_grounded_recommendations(
         self, req: HyuraRequest, guidelines: List[Dict[str, Any]], alerts: List[VitalAlert]
     ) -> List[DiagnosisRecommendation]:
         recs: List[DiagnosisRecommendation] = []
         for idx, doc in enumerate(guidelines[:3]):
+            reg_id = doc.get("regulation_id", "")
             full_text = doc.get("full_content") or doc.get("content", "")
             nama_doc = doc.get("nama_regulasi", "PPK/PNPK RS")
-            icd_match = self.ICD10_PATTERN.search(f"{nama_doc} {full_text[:600]}")
-            icd_code = icd_match.group(1) if icd_match else None
 
-            # Clean diagnosis name from document title
-            dx_name = re.sub(r"^(?:PPK|PNPK|Clinical\s+Pathway|CP)\s*[:\-]?\s*", "", nama_doc, flags=re.IGNORECASE)
-            dx_name = re.sub(r"\s*\(\s*[A-Z]\d{2}[^\)]*\)\s*", " ", dx_name)
-            dx_name = re.sub(r"\s*[\-\–]\s*(?:RS|20\d{2}|ICD.*).*$", "", dx_name, flags=re.IGNORECASE).strip()
-            if not dx_name:
-                dx_name = nama_doc
-
-            workup = self._extract_bullets(
-                full_text,
-                [
-                    r"PEMERIKSAAN\s+LANJUTAN",
-                    r"PEMERIKSAAN\s+PENUNJANG(?:\s+WAJIB)?",
-                    r"PEMERIKSAAN\s+LABORATORIUM",
-                    r"PEMERIKSAAN\s+DIAGNOSTIK",
-                    r"2\.2\s+Pemeriksaan\s+Penunjang",
-                ],
-                max_items=6,
-            )
-            if not workup:
-                workup = self._extract_keyword_sentences(
-                    full_text,
-                    [
-                        "pemeriksaan", "laboratorium", "darah lengkap", "hematokrit", "trombosit",
-                        "leukosit", "ns1", "igm", "igg", "serologi", "foto toraks", "usg",
-                        "ekg", "troponin", "laktat", "kultur", "agd", "penunjang",
-                    ],
-                    max_items=4,
-                )
-
-            therapy = self._extract_bullets(
-                full_text,
-                [
-                    r"TERAPI\s*/?\s*TATALAKSANA",
-                    r"TATA\s*LAKSANA(?:\s+AWAL|\s+UMUM|\s+CAIRAN)?",
-                    r"TERAPI\s+CAIRAN",
-                    r"3\.1\s+Antibiotik",
-                    r"BUNDLE\s+SEPSIS",
-                    r"BAB\s+III\s*-\s*TERAPI",
-                ],
-                max_items=6,
-            )
-            if not therapy:
-                therapy = self._extract_keyword_sentences(
-                    full_text,
-                    [
-                        "tatalaksana", "tata laksana", "terapi", "cairan", "kristaloid", "koloid",
-                        "ml/kg", "mg/kg", "parasetamol", "paracetamol", "antipiretik", "antibiotik",
-                        "oksigen", "resusitasi", "bolus", "infus", "oral", "intravena", "dosis",
-                    ],
-                    max_items=4,
-                )
-
-            bpjs_checks = self._extract_bullets(
-                full_text,
-                [
-                    r"DOKUMENTASI\s+(?:WAJIB|KLAIM\s+BPJS)",
-                    r"SYARAT\s+KLAIM\s+BPJS",
-                ],
-                max_items=5,
-            )
-
-            # Differential mentions inside the primary guideline
-            diff_mentions = self._extract_bullets(full_text, [r"DIAGNOSIS\s+BANDING"], max_items=3)
+            # Priority 1: Use stored Clinical Card (verified RS card eliminates PDF parsing noise/hallucination)
+            card = clinical_card_store.get_card(reg_id) if reg_id else None
+            if card is None:
+                # Priority 2: Section-Targeted RAG extraction from the regulation
+                card = self.extract_clinical_card(reg_id, nama_doc, full_text)
 
             alert_summary = ", ".join(f"{a.parameter} ({a.nilai})" for a in alerts[:2])
-            target_usia = doc.get("target_usia", "umum")
+            target_usia = card.target_usia or doc.get("target_usia", "umum")
             age_tag = (
                 " [Panduan Anak/Remaja]" if target_usia == "anak"
                 else (" [Panduan Dewasa]" if target_usia == "dewasa" else "")
             )
+            verified_tag = " [Kartu Klinis Terverifikasi RS]" if card.verified_by_rs else ""
             alasan = (
                 f"Relevan dengan keluhan '{req.keluhan_utama[:90]}'"
                 + (f" dan temuan TTV: {alert_summary}" if alert_summary else "")
-                + f" berdasarkan {nama_doc}{age_tag} (skor kesesuaian {doc.get('relevance_score', 0):.0%})."
+                + f" berdasarkan {nama_doc}{age_tag}{verified_tag} (skor kesesuaian {doc.get('relevance_score', 0):.0%})."
             )
-            if diff_mentions and idx == 0:
-                alasan += f" Pertimbangkan diagnosis banding sesuai panduan: {', '.join(diff_mentions[:3])}."
+            if card.diagnosis_banding and idx == 0:
+                alasan += f" Pertimbangkan diagnosis banding sesuai panduan: {', '.join(card.diagnosis_banding[:3])}."
 
             recs.append(DiagnosisRecommendation(
-                nama_diagnosis=dx_name,
-                kode_icd10=icd_code,
+                nama_diagnosis=card.nama_diagnosis,
+                kode_icd10=card.kode_icd10,
                 tipe="diagnosis_kerja" if idx == 0 else "diagnosis_banding",
                 alasan_klinis=alasan,
-                pemeriksaan_lanjutan=workup or ["Lihat rincian pemeriksaan penunjang pada dokumen panduan terkait."],
-                rekomendasi_terapi=therapy or ["Lihat rincian tatalaksana pada dokumen panduan terkait."],
-                checklist_klaim_bpjs=bpjs_checks or [
-                    "Dokumentasikan anamnesis, TTV lengkap, dan hasil pemeriksaan penunjang.",
-                    "Cantumkan kode ICD-10 sesuai diagnosis yang ditegakkan DPJP.",
-                ],
+                pemeriksaan_lanjutan=card.pemeriksaan_lanjutan,
+                rekomendasi_terapi=card.rekomendasi_terapi,
+                checklist_klaim_bpjs=card.checklist_klaim_bpjs,
                 sumber_panduan=[f"{nama_doc} ({doc.get('kategori', '').upper()})"],
             ))
         return recs
@@ -609,7 +756,27 @@ class HyuraEngine:
 
         guideline_blocks = []
         for i, g in enumerate(guidelines[:2], 1):
-            content = (g.get("full_content") or g.get("content", ""))[:900]
+            reg_id = g.get("regulation_id", "")
+            saved_card = clinical_card_store.get_card(reg_id) if reg_id else None
+            if saved_card and saved_card.verified_by_rs:
+                content = (
+                    f"Diagnosis: {saved_card.nama_diagnosis} ({saved_card.kode_icd10 or '-'})\n"
+                    f"Target Usia: {saved_card.target_usia}\n"
+                    f"Pemeriksaan Penunjang: {'; '.join(saved_card.pemeriksaan_lanjutan)}\n"
+                    f"Terapi/Tatalaksana: {'; '.join(saved_card.rekomendasi_terapi)}\n"
+                    f"Checklist BPJS: {'; '.join(saved_card.checklist_klaim_bpjs)}"
+                )
+            else:
+                # Pull top relevant clinical chunks instead of page-1 cover text!
+                top_chunks = vector_db.search_within_regulation(
+                    reg_id,
+                    f"{req.keluhan_utama} pemeriksaan penunjang laboratorium tatalaksana terapi dosis",
+                    top_k=3,
+                ) if reg_id else []
+                if top_chunks:
+                    content = "\n---\n".join(c["content"][:420] for c in top_chunks)
+                else:
+                    content = (g.get("content") or g.get("full_content", ""))[:1100]
             guideline_blocks.append(
                 f"=== PANDUAN {i}: {g.get('nama_regulasi', '')} [{g.get('kategori', '').upper()}] ===\n{content}"
             )

@@ -461,3 +461,29 @@ class HyuraJobStatus(BaseModel):
     completed_at: Optional[datetime] = None
     result: Optional[HyuraResponse] = None
     error: Optional[str] = None
+
+
+class ClinicalCard(BaseModel):
+    """Structured anti-hallucination clinical summary card attached to a PPK/PNPK/CP regulation."""
+    regulation_id: str
+    nama_diagnosis: str
+    kode_icd10: Optional[str] = None
+    target_usia: Literal["anak", "dewasa", "umum"] = "umum"
+    diagnosis_banding: List[str] = Field(default_factory=list)
+    pemeriksaan_lanjutan: List[str] = Field(default_factory=list)
+    rekomendasi_terapi: List[str] = Field(default_factory=list)
+    checklist_klaim_bpjs: List[str] = Field(default_factory=list)
+    verified_by_rs: bool = False
+    updated_by: Optional[str] = None
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ClinicalCardUpdate(BaseModel):
+    nama_diagnosis: str = Field(..., min_length=2)
+    kode_icd10: Optional[str] = None
+    target_usia: Literal["anak", "dewasa", "umum"] = "umum"
+    diagnosis_banding: List[str] = Field(default_factory=list)
+    pemeriksaan_lanjutan: List[str] = Field(default_factory=list)
+    rekomendasi_terapi: List[str] = Field(default_factory=list)
+    checklist_klaim_bpjs: List[str] = Field(default_factory=list)
+    verified_by_rs: bool = True

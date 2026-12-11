@@ -398,6 +398,74 @@ class VectorDBManager:
             logger.debug(f"get_regulation_full_text error: {e}")
         return ""
 
+    def search_within_regulation(
+        self,
+        regulation_id: str,
+        query_text: str,
+        query_embedding: Optional[List[float]] = None,
+        top_k: int = 6,
+    ) -> List[Dict[str, Any]]:
+        """Section-targeted search restricted to chunks of a single regulation_id."""
+        self._lazy_init()
+        if self._client is None or not regulation_id:
+            return []
+        try:
+            items: List[Dict[str, Any]] = []
+            if self._db_type == "local":
+                col = self._local_store.get(self.REGULATION_COLLECTION, {})
+                for item in col.values():
+                    if item.get("regulation_id") == regulation_id and item.get("is_active", True):
+                        items.append(item)
+            elif self._db_type == "chroma":
+                col = self._client.get_collection(self.REGULATION_COLLECTION)
+                res = col.get(where={"regulation_id": regulation_id}, include=["documents", "metadatas"])
+                docs = res.get("documents") or []
+                metas = res.get("metadatas") or []
+                for doc, meta in zip(docs, metas):
+                    items.append({
+                        "content": doc,
+                        "nama_regulasi": (meta or {}).get("nama_regulasi", ""),
+                        "pasal": (meta or {}).get("pasal", ""),
+                    })
+            elif self._db_type == "qdrant":
+                from qdrant_client.models import Filter, FieldCondition, MatchValue
+                points, _ = self._client.scroll(
+                    collection_name=self.REGULATION_COLLECTION,
+                    scroll_filter=Filter(
+                        must=[FieldCondition(key="regulation_id", match=MatchValue(value=regulation_id))]
+                    ),
+                    limit=256,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                for pt in points:
+                    if isinstance(pt.payload, dict):
+                        items.append(pt.payload)
+
+            scored = []
+            for item in items:
+                content = item.get("content", "")
+                lex = self._lexical_score(query_text, content)
+                if query_embedding and item.get("embedding"):
+                    vec = self._cosine_similarity(query_embedding, item["embedding"])
+                    score = 0.35 * vec + 0.65 * lex
+                else:
+                    score = lex
+                if score > 0.0:
+                    scored.append((score, item))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            return [
+                {
+                    "content": item.get("content", ""),
+                    "pasal": item.get("pasal", ""),
+                    "score": float(score),
+                }
+                for score, item in scored[:top_k]
+            ]
+        except Exception as e:
+            logger.debug(f"search_within_regulation error: {e}")
+            return []
+
     def _chroma_search(self, query_embedding: List[float], top_k: int, kategoris: Optional[List[str]]) -> List[Dict[str, Any]]:
         try:
             col = self._client.get_collection(self.REGULATION_COLLECTION)

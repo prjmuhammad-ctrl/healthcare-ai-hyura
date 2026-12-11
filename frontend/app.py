@@ -109,6 +109,10 @@ if "last_upload_reg_result" not in st.session_state:
     st.session_state.last_upload_reg_result = None
 if "last_sample_reg_result" not in st.session_state:
     st.session_state.last_sample_reg_result = None
+if "active_card_reg_id" not in st.session_state:
+    st.session_state.active_card_reg_id = None
+if "active_card_draft" not in st.session_state:
+    st.session_state.active_card_draft = None
 
 
 # ── API Helpers ───────────────────────────────────────────────
@@ -163,6 +167,24 @@ def api_patch(path: str, data: dict, timeout=30) -> Optional[dict]:
         if st.session_state.token:
             headers["Authorization"] = f"Bearer {st.session_state.token}"
         r = _http.patch(f"{API_BASE}{path}", headers=headers, json=data, timeout=timeout)
+        if r.status_code in [200, 201]:
+            return r.json()
+        st.error(f"API Error {r.status_code}: {r.text[:200]}")
+        return None
+    except requests.exceptions.ConnectionError:
+        st.error(f"❌ Tidak dapat terhubung ke server ({API_BASE}). Pastikan backend berjalan.")
+        return None
+    except Exception as e:
+        st.error(f"API Error: {e}")
+        return None
+
+
+def api_put(path: str, data: dict, timeout=30) -> Optional[dict]:
+    try:
+        headers = {"Content-Type": "application/json"}
+        if st.session_state.token:
+            headers["Authorization"] = f"Bearer {st.session_state.token}"
+        r = _http.put(f"{API_BASE}{path}", headers=headers, json=data, timeout=timeout)
         if r.status_code in [200, 201]:
             return r.json()
         st.error(f"API Error {r.status_code}: {r.text[:200]}")
@@ -1202,12 +1224,17 @@ def render_upload_regulation():
                     )
                 if result and result.get("success"):
                     st.session_state.last_upload_reg_result = {
+                        "regulation_id": result.get("regulation_id"),
                         "nama_regulasi": result.get("nama_regulasi") or nama.strip(),
                         "kategori": kategori,
                         "chunk_count": result.get("chunk_count", 0),
                         "message": result.get("message", "Regulasi berhasil diindeks."),
                         "hyura_ready": kategori in {"ppk", "pnpk", "clinical_pathway"},
                     }
+                    # Open draft Clinical Card immediately so admin/Casemix can verify & lock it
+                    if result.get("regulation_id"):
+                        st.session_state.active_card_reg_id = result["regulation_id"]
+                        st.session_state.active_card_draft = result.get("clinical_card")
                     st.rerun()
 
         last_up = st.session_state.last_upload_reg_result
@@ -1302,25 +1329,145 @@ def render_upload_regulation():
         kat = (r.get("kategori") or "").upper()
         nomor_txt = f" · `{r['nomor_regulasi']}`" if r.get("nomor_regulasi") else ""
         tahun_txt = f" ({r['tahun']})" if r.get("tahun") else ""
+        icd_txt = f" · ICD-10 `{r['kode_icd10']}`" if r.get("kode_icd10") else ""
         src_badge = "📦 Sample" if is_sample else "📤 Upload RS"
+        target_usia = r.get("target_usia", "umum")
+        usia_badge = (
+            "🧒 Anak/Remaja" if target_usia == "anak"
+            else ("🧑 Dewasa" if target_usia == "dewasa" else "👥 Umum")
+        )
+        verif_badge = (
+            "<span style='color:#0f766e;font-weight:700'>🛡️ Kartu Klinis Terverifikasi RS</span>"
+            if r.get("verified_by_rs")
+            else "<span style='color:#b45309;font-weight:600'>📝 Draft Otomatis (klik Kartu Klinis untuk review)</span>"
+        )
         hyura_badge = " · ⚡ Aktif di Hyura" if r.get("hyura_ready") else ""
 
-        row_c1, row_c2 = st.columns([9, 1])
+        row_c1, row_c2, row_c3 = st.columns([7.4, 1.8, 0.8])
         with row_c1:
             st.markdown(
                 f"✅ **{r.get('nama_regulasi', 'Tanpa Nama')}**{tahun_txt}  \n"
-                f"<span style='font-size:0.85rem;color:#475569'>"
-                f"{src_badge} · `{kat}`{nomor_txt} · **{r.get('chunk_count', 0)} chunk** · "
-                f"<span style='color:#15803d;font-weight:600'>Siap Digunakan</span>{hyura_badge}"
+                f"<span style='font-size:0.84rem;color:#475569'>"
+                f"{src_badge} · `{kat}`{nomor_txt}{icd_txt} · {usia_badge} · **{r.get('chunk_count', 0)} chunk**{hyura_badge}  \n"
+                f"{verif_badge}"
                 f"</span>",
                 unsafe_allow_html=True,
             )
         with row_c2:
+            if st.button("🩺 Kartu Klinis", key=f"card_reg_{reg_id}", use_container_width=True):
+                st.session_state.active_card_reg_id = reg_id
+                st.session_state.active_card_draft = api_get(f"/regulations/{reg_id}/clinical-card")
+                st.rerun()
+        with row_c3:
             if st.button("🗑️", key=f"del_reg_{reg_id}", help="Hapus regulasi ini dari Knowledge Base"):
                 del_res = api_delete(f"/regulations/{reg_id}")
                 if del_res and del_res.get("success"):
+                    if st.session_state.active_card_reg_id == reg_id:
+                        st.session_state.active_card_reg_id = None
+                        st.session_state.active_card_draft = None
                     st.toast(f"Dihapus: {r.get('nama_regulasi')}")
                     st.rerun()
+
+    # ── Structured Clinical Card Review / Verification Editor ─
+    active_reg_id = st.session_state.active_card_reg_id
+    if active_reg_id:
+        card_data = st.session_state.active_card_draft
+        if not card_data or card_data.get("regulation_id") != active_reg_id:
+            card_data = api_get(f"/regulations/{active_reg_id}/clinical-card")
+            st.session_state.active_card_draft = card_data
+
+        if card_data:
+            st.markdown("---")
+            st.subheader("🩺 Editor Kartu Klinis PPK / PNPK (Anti-Halusinasi)")
+            st.info(
+                "Review dan verifikasi ringkasan klinis dari dokumen regulasi ini sekali saja. "
+                "Setelah **Simpan & Verifikasi**, Hyura AI di EHOS akan menggunakan protokol terverifikasi ini secara instan tanpa risiko salah potong kalimat PDF."
+            )
+
+            h_c1, h_c2 = st.columns([4, 1.5])
+            with h_c1:
+                status_txt = "🛡️ **TERVERIFIKASI RS**" if card_data.get("verified_by_rs") else "📝 **DRAFT EKSTRAKSI OTOMATIS**"
+                st.markdown(f"Status saat ini: {status_txt}")
+            with h_c2:
+                if st.button("🔄 Ekstrak Ulang dari PDF", key=f"regen_{active_reg_id}", use_container_width=True):
+                    with st.spinner("Mengekstrak ulang bagian pemeriksaan & terapi dari PDF..."):
+                        st.session_state.active_card_draft = api_get(
+                            f"/regulations/{active_reg_id}/clinical-card?regenerate=true"
+                        )
+                    st.rerun()
+
+            with st.form(f"clinical_card_form_{active_reg_id}"):
+                fc1, fc2, fc3 = st.columns([3, 1.2, 1.8])
+                c_dx = fc1.text_input("Nama Diagnosis Utama*", value=card_data.get("nama_diagnosis", ""))
+                c_icd = fc2.text_input("Kode ICD-10", value=card_data.get("kode_icd10") or "", placeholder="Contoh: A91 / A97")
+                usia_opts = ["anak", "dewasa", "umum"]
+                usia_labels = {
+                    "anak": "🧒 Anak & Remaja (< 18 Thn)",
+                    "dewasa": "🧑 Dewasa (≥ 18 Thn)",
+                    "umum": "👥 Umum (Semua Usia)",
+                }
+                cur_usia = card_data.get("target_usia", "umum")
+                c_usia = fc3.selectbox(
+                    "Target Kelompok Usia*",
+                    usia_opts,
+                    index=usia_opts.index(cur_usia) if cur_usia in usia_opts else 2,
+                    format_func=lambda x: usia_labels.get(x, x),
+                )
+
+                c_diff = st.text_area(
+                    "Diagnosis Banding (1 item per baris)",
+                    value="\n".join(card_data.get("diagnosis_banding") or []),
+                    height=75,
+                    placeholder="Demam tifoid (A01.0)\nChikungunya (A92.0)",
+                )
+                c_workup = st.text_area(
+                    "🔬 Pemeriksaan Penunjang / Laboratorium Wajib (1 item per baris)",
+                    value="\n".join(card_data.get("pemeriksaan_lanjutan") or []),
+                    height=140,
+                )
+                c_therapy = st.text_area(
+                    "💊 Rekomendasi Terapi / Tatalaksana (1 item per baris)",
+                    value="\n".join(card_data.get("rekomendasi_terapi") or []),
+                    height=150,
+                )
+                c_bpjs = st.text_area(
+                    "📋 Checklist Dokumentasi Klaim BPJS (1 item per baris)",
+                    value="\n".join(card_data.get("checklist_klaim_bpjs") or []),
+                    height=100,
+                )
+
+                btn_c1, btn_c2 = st.columns([3, 1])
+                save_card_btn = btn_c1.form_submit_button(
+                    "💾 Simpan & Verifikasi Kartu Klinis (Aktif di Hyura)",
+                    type="primary",
+                    use_container_width=True,
+                )
+                close_card_btn = btn_c2.form_submit_button("Tutup Editor", use_container_width=True)
+
+            if close_card_btn:
+                st.session_state.active_card_reg_id = None
+                st.session_state.active_card_draft = None
+                st.rerun()
+
+            if save_card_btn:
+                if not c_dx.strip():
+                    st.error("Nama Diagnosis Utama wajib diisi.")
+                else:
+                    payload = {
+                        "nama_diagnosis": c_dx.strip(),
+                        "kode_icd10": c_icd.strip() or None,
+                        "target_usia": c_usia,
+                        "diagnosis_banding": [x.strip() for x in c_diff.splitlines() if x.strip()],
+                        "pemeriksaan_lanjutan": [x.strip() for x in c_workup.splitlines() if x.strip()],
+                        "rekomendasi_terapi": [x.strip() for x in c_therapy.splitlines() if x.strip()],
+                        "checklist_klaim_bpjs": [x.strip() for x in c_bpjs.splitlines() if x.strip()],
+                        "verified_by_rs": True,
+                    }
+                    saved = api_put(f"/regulations/{active_reg_id}/clinical-card", payload)
+                    if saved:
+                        st.session_state.active_card_draft = saved
+                        st.success("✅ Kartu Klinis berhasil diverifikasi & langsung aktif di Hyura AI!")
+                        st.rerun()
 
 
 # ── Audit History ─────────────────────────────────────────────
