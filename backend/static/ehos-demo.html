@@ -130,6 +130,20 @@
       cursor: pointer;
     }
     .preset-btn:hover { background: #0f4c75; }
+    .preset-btn.pediatric { background: #7c3aed; }
+    .preset-btn.pediatric:hover { background: #5b21b6; }
+    .age-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .age-badge.anak { background: #f3e8ff; color: #6b21a8; border: 1px solid #d8b4fe; }
+    .age-badge.dewasa { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
 
     .section-divider {
       font-size: 13px;
@@ -173,7 +187,8 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="preset-btn" onclick="loadCase('sepsis')">🚨 IGD: Sesak + Demam (Sepsis/Pneumonia)</button>
           <button class="preset-btn" onclick="loadCase('ska')">❤️ IGD: Nyeri Dada (SKA)</button>
-          <button class="preset-btn" onclick="loadCase('dbd')">🩺 Poli: Demam 4 Hari (DBD)</button>
+          <button class="preset-btn" onclick="loadCase('dbd')">🩺 Dewasa (27 Thn): Demam 4 Hari (DBD)</button>
+          <button class="preset-btn pediatric" onclick="loadCase('dengue_anak')">🧒 Anak (8 Thn): Demam 4 Hari (Dengue Anak)</button>
         </div>
       </div>
 
@@ -188,21 +203,34 @@
             <div>
               <div class="field">
                 <label>Nama</label>
-                <input data-hyura="nama_pasien" id="f_nama" type="text" value="Budi Santoso, Tn (L)" readonly />
+                <input data-hyura="nama_pasien" id="f_nama" type="text" value="Budi Santoso, Tn (L)" placeholder="Contoh: Budi Santoso, Tn (L) atau Raka, An (L)" />
               </div>
               <div class="field">
                 <label>No.RM</label>
                 <input data-hyura="no_rm" id="f_rm" type="text" value="088865" />
               </div>
+              <div class="field">
+                <label>Usia &amp; Kategori</label>
+                <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
+                  <div class="input-unit" style="max-width:125px;flex:0 0 auto">
+                    <input data-hyura="usia_tahun" id="f_usia" type="number" min="0" max="120" value="58" oninput="syncAgeFromInput()" />
+                    <span>Thn</span>
+                  </div>
+                  <span id="age-group-badge" class="age-badge dewasa">🧑 Dewasa (≥ 18 Thn)</span>
+                </div>
+              </div>
             </div>
             <div>
               <div class="field">
                 <label>Tgl Lahir</label>
-                <input data-hyura="tgl_lahir" id="f_tgl" type="text" value="18-10-1968 ( 58 Thn 1 Bln 23 Hr )" readonly />
+                <input data-hyura="tgl_lahir" id="f_tgl" type="text" value="18-10-1968 ( 58 Thn 1 Bln 23 Hr )" oninput="syncAgeFromDob()" placeholder="DD-MM-YYYY ( XX Thn )" />
               </div>
               <div class="field">
                 <label>Alamat</label>
-                <input type="text" value="CANDI, SIDOARJO, JAWA TIMUR" readonly />
+                <input id="f_alamat" type="text" value="CANDI, SIDOARJO, JAWA TIMUR" />
+              </div>
+              <div style="font-size:11.5px;color:#64748b;padding-left:145px">
+                💡 Ubah <strong>Usia</strong> atau <strong>Tgl Lahir</strong> untuk otomatis berpindah ke regulasi <strong>Anak/Remaja (&lt; 18 Thn)</strong> atau <strong>Dewasa (≥ 18 Thn)</strong>.
               </div>
             </div>
           </div>
@@ -234,6 +262,7 @@
                   <label style="width:100px">Unit Pelayanan</label>
                   <select data-hyura="unit_pelayanan" id="f_unit">
                     <option value="[10-12-2026] UNIT GAWAT DARURAT">[10-12-2026] UNIT GAWAT DARURAT</option>
+                    <option value="[10-12-2026] POLI ANAK">[10-12-2026] POLI ANAK</option>
                     <option value="[10-12-2026] POLI PENYAKIT DALAM">[10-12-2026] POLI PENYAKIT DALAM</option>
                     <option value="[10-12-2026] POLI PARU">[10-12-2026] POLI PARU</option>
                     <option value="[10-12-2026] POLI JANTUNG">[10-12-2026] POLI JANTUNG</option>
@@ -346,41 +375,105 @@
   </main>
 
   <script>
+    function updateAgeBadge(usia) {
+      const badge = document.getElementById("age-group-badge");
+      if (!badge) return;
+      if (usia !== null && !Number.isNaN(usia) && usia < 18) {
+        badge.className = "age-badge anak";
+        badge.textContent = `🧒 Anak & Remaja (${usia} Thn · < 18 Thn)`;
+      } else {
+        const displayAge = usia !== null && !Number.isNaN(usia) ? `${usia} Thn · ` : "";
+        badge.className = "age-badge dewasa";
+        badge.textContent = `🧑 Dewasa (${displayAge}≥ 18 Thn)`;
+      }
+    }
+
+    function syncAgeFromInput() {
+      const usiaEl = document.getElementById("f_usia");
+      const tglEl = document.getElementById("f_tgl");
+      const usia = parseInt(usiaEl.value, 10);
+      if (Number.isNaN(usia) || usia < 0) return;
+      const now = new Date();
+      const birthYear = Math.max(1900, now.getFullYear() - usia);
+      const dd = String(now.getDate()).padStart(2, "0");
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      tglEl.value = `${dd}-${mm}-${birthYear} ( ${usia} Thn 0 Bln 0 Hr )`;
+      updateAgeBadge(usia);
+    }
+
+    function syncAgeFromDob() {
+      const tglVal = document.getElementById("f_tgl").value || "";
+      const usiaEl = document.getElementById("f_usia");
+      let usia = null;
+      const thnMatch = tglVal.match(/(\d{1,3})\s*(?:thn|tahun)/i);
+      if (thnMatch) {
+        usia = parseInt(thnMatch[1], 10);
+      } else if (/\b\d{1,2}\s*(?:bln|bulan)\b/i.test(tglVal)) {
+        usia = 0;
+      } else {
+        const dobMatch = tglVal.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+        if (dobMatch) {
+          const d = parseInt(dobMatch[1], 10);
+          const m = parseInt(dobMatch[2], 10) - 1;
+          const y = parseInt(dobMatch[3], 10);
+          const now = new Date();
+          let calc = now.getFullYear() - y;
+          if (now.getMonth() < m || (now.getMonth() === m && now.getDate() < d)) calc -= 1;
+          if (calc >= 0 && calc <= 130) usia = calc;
+        }
+      }
+      if (usia !== null) {
+        usiaEl.value = usia;
+        updateAgeBadge(usia);
+      }
+    }
+
     function loadCase(type) {
       const cases = {
         sepsis: {
-          nama: "Agus Wijaya, Tn (L)", rm: "088901", tgl: "04-05-1964 ( 62 Thn )",
+          nama: "Agus Wijaya, Tn (L)", rm: "088901", usia: 62, tgl: "04-05-1964 ( 62 Thn )",
           unit: "[10-12-2026] UNIT GAWAT DARURAT",
           dok: "DRM RI 06 R2 V2 - TRIASE & PENGKAJIAN INSTALASI GAWAT DARURAT (IGD) - DOKTER",
           anamnesis: "Sesak napas memberat sejak 2 hari, batuk berdahak kuning kehijauan, demam tinggi menggigil, tampak gelisah dan lemas",
-          e: 4, v: 4, m: 6, sbp: 88, dbp: 54, hr: 124, suhu: 39.2, rr: 28, spo2: 89
+          e: 4, v: 4, m: 6, bb: 66, tb: 165, sbp: 88, dbp: 54, hr: 124, suhu: 39.2, rr: 28, spo2: 89
         },
         ska: {
-          nama: "Hendra Kusuma, Tn (L)", rm: "088912", tgl: "12-03-1968 ( 58 Thn )",
+          nama: "Hendra Kusuma, Tn (L)", rm: "088912", usia: 58, tgl: "12-03-1968 ( 58 Thn )",
           unit: "[10-12-2026] UNIT GAWAT DARURAT",
           dok: "DRM RI 06 R2 V2 - TRIASE & PENGKAJIAN INSTALASI GAWAT DARURAT (IGD) - DOKTER",
           anamnesis: "Nyeri dada kiri seperti ditekan benda berat sejak 1 jam lalu, menjalar ke lengan kiri dan rahang, disertai keringat dingin dan mual",
-          e: 4, v: 5, m: 6, sbp: 165, dbp: 98, hr: 108, suhu: 36.8, rr: 23, spo2: 95
+          e: 4, v: 5, m: 6, bb: 72, tb: 168, sbp: 165, dbp: 98, hr: 108, suhu: 36.8, rr: 23, spo2: 95
         },
         dbd: {
-          nama: "Siti Rahmawati, Nn (P)", rm: "088945", tgl: "20-08-1999 ( 27 Thn )",
+          nama: "Siti Rahmawati, Nn (P)", rm: "088945", usia: 27, tgl: "20-08-1999 ( 27 Thn )",
           unit: "[10-12-2026] POLI PENYAKIT DALAM",
           dok: "DRM RJ R3 V2 - PENGKAJIAN RAWAT JALAN - DOKTER",
           anamnesis: "Demam tinggi mendadak sejak 4 hari lalu, nyeri kepala, nyeri belakang mata, mual muntah, nyeri ulu hati dan muncul bintik merah di lengan",
-          e: 4, v: 5, m: 6, sbp: 102, dbp: 70, hr: 106, suhu: 38.9, rr: 20, spo2: 98
+          e: 4, v: 5, m: 6, bb: 54, tb: 158, sbp: 102, dbp: 70, hr: 106, suhu: 38.9, rr: 20, spo2: 98
+        },
+        dengue_anak: {
+          nama: "Raka Pratama, An (L)", rm: "089102", usia: 8, tgl: "14-06-2018 ( 8 Thn 5 Bln 27 Hr )",
+          unit: "[10-12-2026] POLI ANAK",
+          dok: "DRM RJ R3 V2 - PENGKAJIAN RAWAT JALAN ANAK - DOKTER",
+          anamnesis: "Demam tinggi mendadak sejak 4 hari lalu, rewel dan lemas, nyeri kepala, mual muntah, nyeri perut dan muncul bintik merah (petekie) di lengan",
+          e: 4, v: 5, m: 6, bb: 25, tb: 126, sbp: 96, dbp: 64, hr: 118, suhu: 39.0, rr: 24, spo2: 98
         }
       };
       const c = cases[type];
       if (!c) return;
       document.getElementById("f_nama").value = c.nama;
       document.getElementById("f_rm").value = c.rm;
+      document.getElementById("f_usia").value = c.usia;
       document.getElementById("f_tgl").value = c.tgl;
+      updateAgeBadge(c.usia);
       document.getElementById("f_unit").value = c.unit;
       document.getElementById("f_dok").value = c.dok;
       document.getElementById("f_anamnesis").value = c.anamnesis;
       document.getElementById("f_e").value = c.e;
       document.getElementById("f_v").value = c.v;
       document.getElementById("f_m").value = c.m;
+      document.getElementById("f_bb").value = c.bb;
+      document.getElementById("f_tb").value = c.tb;
       document.getElementById("f_sbp").value = c.sbp;
       document.getElementById("f_dbp").value = c.dbp;
       document.getElementById("f_hr").value = c.hr;
@@ -390,6 +483,7 @@
       // Trigger input event so Hyura background audit detects changes automatically!
       document.getElementById("f_anamnesis").dispatchEvent(new Event("input", { bubbles: true }));
     }
+    updateAgeBadge(58);
   </script>
 
   <!-- 1-Line Embed Hyura Floating Siri-Style Widget -->

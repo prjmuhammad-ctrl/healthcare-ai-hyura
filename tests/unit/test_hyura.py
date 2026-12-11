@@ -188,3 +188,30 @@ class TestHyuraParsingAndPersistence:
         deleted = vdb.delete_regulation("upload-pnpk-1")
         assert deleted == 2
         assert len(vdb.list_regulations()) == 1
+
+    def test_age_group_classification_and_guideline_target_age(self):
+        child_req = HyuraRequest(
+            unit_layanan=ServiceUnit.POLI,
+            poli_tujuan="POLI ANAK",
+            usia_tahun=8,
+            keluhan_utama="Demam tinggi 4 hari disertai bintik merah",
+        )
+        adult_req = HyuraRequest(
+            unit_layanan=ServiceUnit.POLI,
+            poli_tujuan="POLI PENYAKIT DALAM",
+            usia_tahun=27,
+            keluhan_utama="Demam tinggi 4 hari disertai bintik merah",
+        )
+        poli_only_child = HyuraRequest(
+            unit_layanan=ServiceUnit.POLI,
+            poli_tujuan="[10-12-2026] POLI ANAK",
+            usia_tahun=None,
+            keluhan_utama="Demam tinggi 3 hari",
+        )
+        assert engine.classify_age_group(child_req) == "anak"
+        assert engine.classify_age_group(adult_req) == "dewasa"
+        assert engine.classify_age_group(poli_only_child) == "anak"
+
+        assert engine.classify_guideline_target_age("PNPK Tatalaksana Infeksi Dengue Anak dan Remaja") == "anak"
+        assert engine.classify_guideline_target_age("PPK Demam Berdarah Dengue - DBD (A91)") == "umum"
+        assert engine.classify_guideline_target_age("PPK Pneumonia Dewasa (J18.9)") == "dewasa"

@@ -131,10 +131,35 @@
     if (/\(L\)/i.test(namaRaw)) jk = "Laki-laki";
     else if (/\(P\)/i.test(namaRaw)) jk = "Perempuan";
 
-    // Parse age from "41 Thn 1 Bln 23 Hr"
-    let usia = null;
-    const ageMatch = tglLahirRaw.match(/(\d{1,3})\s*(?:thn|tahun)/i);
-    if (ageMatch) usia = parseInt(ageMatch[1], 10);
+    // Parse age from explicit usia input, "41 Thn 1 Bln 23 Hr", infant "8 Bln", or DD-MM-YYYY DOB
+    let usia = readNum(["usia_tahun", "umur", "usia"]);
+    if (usia === null) {
+      const ageMatch = tglLahirRaw.match(/(\d{1,3})\s*(?:thn|tahun)/i);
+      if (ageMatch) {
+        usia = parseInt(ageMatch[1], 10);
+      } else if (/\b\d{1,2}\s*(?:bln|bulan|hr|hari)\b/i.test(tglLahirRaw)) {
+        usia = 0;
+      } else {
+        const dobMatch = tglLahirRaw.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+        const isoMatch = tglLahirRaw.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+        const now = new Date();
+        let y = null, m = null, d = null;
+        if (dobMatch) {
+          d = parseInt(dobMatch[1], 10);
+          m = parseInt(dobMatch[2], 10) - 1;
+          y = parseInt(dobMatch[3], 10);
+        } else if (isoMatch) {
+          y = parseInt(isoMatch[1], 10);
+          m = parseInt(isoMatch[2], 10) - 1;
+          d = parseInt(isoMatch[3], 10);
+        }
+        if (y !== null) {
+          let calc = now.getFullYear() - y;
+          if (now.getMonth() < m || (now.getMonth() === m && now.getDate() < d)) calc -= 1;
+          if (calc >= 0 && calc <= 130) usia = calc;
+        }
+      }
+    }
 
     // Detect unit_layanan: igd vs poli
     const unitLower = `${unitRaw} ${dokumenRaw}`.toLowerCase();
@@ -814,9 +839,18 @@
               .join("")
           : `<div class="alert-card">Belum ada PPK/PNPK/CP cocok di database. Upload PPK RS atau klik Load Sample di Dashboard.</div>`;
 
+        const ageGroupTag = res.kelompok_usia === "anak"
+          ? `<span style="background:#f3e8ff;color:#6b21a8;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;margin-left:6px">🧒 Anak/Remaja${res.usia_tahun !== null && res.usia_tahun !== undefined ? ` (${res.usia_tahun} thn)` : ""}</span>`
+          : (res.kelompok_usia === "dewasa"
+              ? `<span style="background:#dbeafe;color:#1e40af;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;margin-left:6px">🧑 Dewasa${res.usia_tahun !== null && res.usia_tahun !== undefined ? ` (${res.usia_tahun} thn)` : ""}</span>`
+              : "");
+
         bodyHtml = `
           <div class="triage-box ${escapeHtml(triage)}">
-            <div style="font-weight:800;font-size:13px">TRIAGE ${escapeHtml(triage.toUpperCase())} · ${escapeHtml((res.unit_layanan || "").toUpperCase())} (${res.duration_seconds}s)</div>
+            <div style="font-weight:800;font-size:13px;display:flex;align-items:center;flex-wrap:wrap;gap:4px">
+              <span>TRIAGE ${escapeHtml(triage.toUpperCase())} · ${escapeHtml((res.unit_layanan || "").toUpperCase())} (${res.duration_seconds}s)</span>
+              ${ageGroupTag}
+            </div>
             <div style="font-size:12px;margin-top:4px">${escapeHtml(res.ringkasan_klinis)}</div>
           </div>
           <div class="metrics">

@@ -41,6 +41,48 @@ class HyuraEngine:
 
     ICD10_PATTERN = re.compile(r"\b([A-Z]\d{2}(?:\.\d{1,2})?)\b")
 
+    PEDIATRIC_TITLE_RE = re.compile(
+        r"\b(anak|remaja|pediatr\w*|neonat\w*|bayi|balita|idai)\b", re.IGNORECASE
+    )
+    ADULT_TITLE_RE = re.compile(
+        r"\b(dewasa|geriatr\w*|lansia|papdi)\b", re.IGNORECASE
+    )
+    PEDIATRIC_CONTEXT_RE = re.compile(
+        r"\b(poli\s*anak|pediatr\w*|perina\w*|nicu|picu|tumbuh\s*kembang|neonat\w*)\b",
+        re.IGNORECASE,
+    )
+    PEDIATRIC_NAME_RE = re.compile(r"(?:^|\s|,)(?:an\.?|by\.?|anak|bayi)(?:\s|,|$)", re.IGNORECASE)
+
+    def classify_age_group(self, req: HyuraRequest) -> Optional[Literal["anak", "dewasa"]]:
+        """Classify patient into 'anak' (< 18 tahun / pediatric unit) or 'dewasa' (>= 18 tahun)."""
+        if req.usia_tahun is not None:
+            return "anak" if req.usia_tahun < 18 else "dewasa"
+        unit_ctx = f"{req.poli_tujuan or ''} {req.dokumen_ehos or ''}"
+        if self.PEDIATRIC_CONTEXT_RE.search(unit_ctx):
+            return "anak"
+        if req.nama_pasien and self.PEDIATRIC_NAME_RE.search(req.nama_pasien):
+            return "anak"
+        return None
+
+    def classify_guideline_target_age(
+        self, nama_regulasi: str, content: str = ""
+    ) -> Literal["anak", "dewasa", "umum"]:
+        """Determine whether a PPK/PNPK/CP guideline is specifically pediatric, adult, or general."""
+        title = nama_regulasi or ""
+        has_ped = bool(self.PEDIATRIC_TITLE_RE.search(title))
+        has_adult = bool(self.ADULT_TITLE_RE.search(title))
+        if has_ped and not has_adult:
+            return "anak"
+        if has_adult and not has_ped:
+            return "dewasa"
+        # Fallback check on opening header lines of content when title is generic
+        head = (content or "")[:300]
+        if self.PEDIATRIC_TITLE_RE.search(head) and not self.ADULT_TITLE_RE.search(head):
+            return "anak"
+        if self.ADULT_TITLE_RE.search(head) and not self.PEDIATRIC_TITLE_RE.search(head):
+            return "dewasa"
+        return "umum"
+
     # ── Tier 1: Vital Signs & Triage Audit ────────────────────
     def evaluate_vitals(
         self, vitals: HyuraVitalInput
@@ -284,12 +326,23 @@ class HyuraEngine:
         return ews, qsofa, triage, alerts
 
     # ── Tier 2: Strict PPK / PNPK / CP RAG Retrieval ──────────
-    def _build_clinical_query(self, req: HyuraRequest, alerts: List[VitalAlert], qsofa: int) -> str:
+    def _build_clinical_query(
+        self,
+        req: HyuraRequest,
+        alerts: List[VitalAlert],
+        qsofa: int,
+        age_group: Optional[Literal["anak", "dewasa"]] = None,
+    ) -> str:
         parts = [req.keluhan_utama]
         if req.riwayat_singkat:
             parts.append(req.riwayat_singkat)
         if req.poli_tujuan:
             parts.append(req.poli_tujuan)
+
+        if age_group == "anak":
+            parts.append("anak remaja pediatri")
+        elif age_group == "dewasa":
+            parts.append("dewasa")
 
         v = req.vital_signs
         if v.suhu is not None and v.suhu >= 38.0:
@@ -305,15 +358,21 @@ class HyuraEngine:
         return " ".join(parts)
 
     def retrieve_guidelines(
-        self, req: HyuraRequest, alerts: List[VitalAlert], qsofa: int, max_docs: int = 4
+        self,
+        req: HyuraRequest,
+        alerts: List[VitalAlert],
+        qsofa: int,
+        max_docs: int = 4,
+        age_group: Optional[Literal["anak", "dewasa"]] = None,
     ) -> List[Dict[str, Any]]:
-        """Retrieve relevant PPK, PNPK, and Clinical Pathway documents from the vector DB."""
-        query_text = self._build_clinical_query(req, alerts, qsofa)
+        """Retrieve relevant PPK, PNPK, and Clinical Pathway documents from the vector DB (age-aware)."""
+        resolved_age = age_group or self.classify_age_group(req)
+        query_text = self._build_clinical_query(req, alerts, qsofa, age_group=resolved_age)
         q_emb = embedding_manager.embed_single(query_text)
 
         raw_results = vector_db.search_regulations(
             query_embedding=q_emb,
-            top_k=15,
+            top_k=40,
             kategoris=HYURA_GUIDELINE_CATEGORIES,
             query_text=query_text,
         )
@@ -328,8 +387,44 @@ class HyuraEngine:
             if existing is None or r["relevance_score"] > existing["relevance_score"]:
                 docs_by_key[key] = dict(r)
 
-        ranked_docs = sorted(docs_by_key.values(), key=lambda x: x["relevance_score"], reverse=True)
-        selected = [d for d in ranked_docs if d["relevance_score"] >= 0.14][:max_docs]
+        # Apply age-group alignment scoring (Anak/Remaja <18 vs Dewasa >=18)
+        candidates: List[Dict[str, Any]] = []
+        for doc in docs_by_key.values():
+            target_age = self.classify_guideline_target_age(
+                doc.get("nama_regulasi", ""), doc.get("content", "")
+            )
+            doc["target_usia"] = target_age
+            base_score = float(doc.get("relevance_score", 0.0))
+            adjusted = base_score
+            if resolved_age == "anak":
+                if target_age == "anak":
+                    adjusted = min(1.0, base_score + 0.22)
+                elif target_age == "dewasa":
+                    adjusted = max(0.0, base_score - 0.35)
+            elif resolved_age == "dewasa":
+                if target_age == "dewasa":
+                    adjusted = min(1.0, base_score + 0.18)
+                elif target_age == "umum":
+                    adjusted = min(1.0, base_score + 0.06)
+                elif target_age == "anak":
+                    adjusted = max(0.0, base_score - 0.35)
+            doc["raw_relevance_score"] = base_score
+            doc["relevance_score"] = adjusted
+            candidates.append(doc)
+
+        ranked_docs = sorted(candidates, key=lambda x: x["relevance_score"], reverse=True)
+
+        # Avoid recommending pediatric-only guidelines to adult patients (and vice versa) when compatible guidelines exist
+        compatible = [
+            d for d in ranked_docs
+            if d["relevance_score"] >= 0.14
+            and not (resolved_age == "dewasa" and d.get("target_usia") == "anak")
+            and not (resolved_age == "anak" and d.get("target_usia") == "dewasa")
+        ]
+        if compatible:
+            selected = compatible[:max_docs]
+        else:
+            selected = [d for d in ranked_docs if d["relevance_score"] >= 0.14][:max_docs]
 
         # Reassemble full text of each selected PPK/PNPK/CP so workup & therapy sections aren't lost
         for d in selected:
@@ -365,6 +460,32 @@ class HyuraEngine:
                     return items[:max_items]
         return []
 
+    def _extract_keyword_sentences(self, text: str, keywords: List[str], max_items: int = 5) -> List[str]:
+        """Fallback extractor for long official Kemenkes PNPK PDFs without strict bullet headers."""
+        if not text:
+            return []
+        # Normalize line breaks inside paragraphs while splitting on sentence boundaries
+        cleaned = re.sub(r"\[Halaman\s+\d+\]", " ", text)
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        sentences = re.split(r"(?<=[\.\!\?])\s+", cleaned)
+        picked: List[str] = []
+        seen = set()
+        for sent in sentences:
+            s = sent.strip()
+            if len(s) < 35 or len(s) > 260:
+                continue
+            s_lower = s.lower()
+            if any(bad in s_lower for bad in ("daftar isi", "halaman ", "bab ", "tabel ", "gambar ", "kementerian kesehatan", "menetapkan")):
+                continue
+            score = sum(1 for kw in keywords if kw in s_lower)
+            if score >= 2:
+                norm_key = s_lower[:60]
+                if norm_key not in seen:
+                    seen.add(norm_key)
+                    picked.append((score, s))
+        picked.sort(key=lambda x: x[0], reverse=True)
+        return [s for _, s in picked[:max_items]]
+
     def _build_grounded_recommendations(
         self, req: HyuraRequest, guidelines: List[Dict[str, Any]], alerts: List[VitalAlert]
     ) -> List[DiagnosisRecommendation]:
@@ -387,21 +508,46 @@ class HyuraEngine:
                 [
                     r"PEMERIKSAAN\s+LANJUTAN",
                     r"PEMERIKSAAN\s+PENUNJANG(?:\s+WAJIB)?",
+                    r"PEMERIKSAAN\s+LABORATORIUM",
+                    r"PEMERIKSAAN\s+DIAGNOSTIK",
                     r"2\.2\s+Pemeriksaan\s+Penunjang",
                 ],
                 max_items=6,
             )
+            if not workup:
+                workup = self._extract_keyword_sentences(
+                    full_text,
+                    [
+                        "pemeriksaan", "laboratorium", "darah lengkap", "hematokrit", "trombosit",
+                        "leukosit", "ns1", "igm", "igg", "serologi", "foto toraks", "usg",
+                        "ekg", "troponin", "laktat", "kultur", "agd", "penunjang",
+                    ],
+                    max_items=4,
+                )
+
             therapy = self._extract_bullets(
                 full_text,
                 [
                     r"TERAPI\s*/?\s*TATALAKSANA",
-                    r"TATALAKSANA\s+AWAL",
+                    r"TATA\s*LAKSANA(?:\s+AWAL|\s+UMUM|\s+CAIRAN)?",
+                    r"TERAPI\s+CAIRAN",
                     r"3\.1\s+Antibiotik",
                     r"BUNDLE\s+SEPSIS",
                     r"BAB\s+III\s*-\s*TERAPI",
                 ],
                 max_items=6,
             )
+            if not therapy:
+                therapy = self._extract_keyword_sentences(
+                    full_text,
+                    [
+                        "tatalaksana", "tata laksana", "terapi", "cairan", "kristaloid", "koloid",
+                        "ml/kg", "mg/kg", "parasetamol", "paracetamol", "antipiretik", "antibiotik",
+                        "oksigen", "resusitasi", "bolus", "infus", "oral", "intravena", "dosis",
+                    ],
+                    max_items=4,
+                )
+
             bpjs_checks = self._extract_bullets(
                 full_text,
                 [
@@ -415,10 +561,15 @@ class HyuraEngine:
             diff_mentions = self._extract_bullets(full_text, [r"DIAGNOSIS\s+BANDING"], max_items=3)
 
             alert_summary = ", ".join(f"{a.parameter} ({a.nilai})" for a in alerts[:2])
+            target_usia = doc.get("target_usia", "umum")
+            age_tag = (
+                " [Panduan Anak/Remaja]" if target_usia == "anak"
+                else (" [Panduan Dewasa]" if target_usia == "dewasa" else "")
+            )
             alasan = (
                 f"Relevan dengan keluhan '{req.keluhan_utama[:90]}'"
                 + (f" dan temuan TTV: {alert_summary}" if alert_summary else "")
-                + f" berdasarkan {nama_doc} (skor kesesuaian {doc.get('relevance_score', 0):.0%})."
+                + f" berdasarkan {nama_doc}{age_tag} (skor kesesuaian {doc.get('relevance_score', 0):.0%})."
             )
             if diff_mentions and idx == 0:
                 alasan += f" Pertimbangkan diagnosis banding sesuai panduan: {', '.join(diff_mentions[:3])}."
@@ -563,14 +714,16 @@ ATURAN KETAT:
 
         # Tier 1: Instant Vital Signs & Triage Audit
         ews, qsofa, triage, alerts = self.evaluate_vitals(req.vital_signs)
+        age_group = self.classify_age_group(req)
 
-        # Tier 2: Strict PPK / PNPK / CP RAG Retrieval
-        guidelines = self.retrieve_guidelines(req, alerts, qsofa, max_docs=4)
+        # Tier 2: Strict PPK / PNPK / CP RAG Retrieval (Age-Aware)
+        guidelines = self.retrieve_guidelines(req, alerts, qsofa, max_docs=4, age_group=age_group)
         sources_meta = [
             {
                 "nama_regulasi": g.get("nama_regulasi", ""),
                 "kategori": g.get("kategori", ""),
                 "nomor_regulasi": g.get("nomor_regulasi", ""),
+                "target_usia": g.get("target_usia", "umum"),
                 "relevance_score": round(float(g.get("relevance_score", 0.0)), 3),
             }
             for g in guidelines
@@ -614,8 +767,13 @@ ATURAN KETAT:
 
             if not ringkasan:
                 top_dx = recommendations[0].nama_diagnosis if recommendations else "-"
+                age_desc = ""
+                if age_group == "anak":
+                    age_desc = f" [Anak/Remaja{f', {req.usia_tahun} thn' if req.usia_tahun is not None else ''}]"
+                elif age_group == "dewasa":
+                    age_desc = f" [Dewasa{f', {req.usia_tahun} thn' if req.usia_tahun is not None else ''}]"
                 ringkasan = (
-                    f"Pasien {req.unit_layanan.value.upper()} dengan keluhan '{req.keluhan_utama[:100]}'. "
+                    f"Pasien {req.unit_layanan.value.upper()}{age_desc} dengan keluhan '{req.keluhan_utama[:100]}'. "
                     f"Status Triage: {triage.upper()} (EWS {ews}, qSOFA {qsofa}/3, {len(alerts)} alert TTV). "
                     f"Rekomendasi utama berdasarkan database PPK/PNPK/CP RS: {top_dx}."
                 )
@@ -629,6 +787,7 @@ ATURAN KETAT:
             no_kunjungan_ehos=req.no_kunjungan_ehos,
             nama_pasien=req.nama_pasien,
             usia_tahun=req.usia_tahun,
+            kelompok_usia=age_group,
             jenis_kelamin=req.jenis_kelamin,
             keluhan_utama=req.keluhan_utama,
             riwayat_singkat=req.riwayat_singkat,

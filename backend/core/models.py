@@ -426,6 +426,7 @@ class HyuraResponse(BaseModel):
     no_kunjungan_ehos: Optional[str] = None
     nama_pasien: Optional[str] = None
     usia_tahun: Optional[int] = None
+    kelompok_usia: Optional[Literal["anak", "dewasa"]] = None
     jenis_kelamin: Optional[str] = None
     keluhan_utama: str
     riwayat_singkat: Optional[str] = None
