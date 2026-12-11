@@ -340,7 +340,11 @@
         nadi: readNum(["nadi", "heart rate", "denyut nadi", "hr"], false, "nadi"),
         respirasi: readNum(["respirasi", "pernafasan", "pernapasan", "frekuensi napas", "rr"], false, "respirasi"),
         suhu: readNum(["suhu", "temperatur", "temp"], true, "suhu"),
-        saturasi_o2: readNum(["saturasi_o2", "spo2", "saturasi", "o2"], true, "saturasi_o2"),
+        saturasi_o2: readNum(
+          ["saturasi_o2", "spo2", "sp02", "sp o2", "sp 02", "saturasi oksigen", "saturasi", "o2"],
+          true,
+          "saturasi_o2"
+        ),
         gcs: gcsTotal,
         gcs_e: gcsE,
         gcs_v: gcsV,
@@ -670,13 +674,9 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
-    /* Slide-over Feedback Panel */
+    /* Floating Feedback Panel (anchored near Hyura orb, strictly clamped in viewport) */
     .panel {
       position: fixed;
-      top: 16px;
-      right: 16px;
-      bottom: 16px;
-      width: min(440px, calc(100vw - 32px));
       background: #ffffff;
       border-radius: 16px;
       box-shadow: 0 24px 60px rgba(15,23,42,0.32);
@@ -688,6 +688,9 @@
       z-index: 20;
     }
     .panel-header {
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
       background: linear-gradient(135deg, #0f4c75, #1b6ca8, #4f46e5);
       color: #fff;
       padding: 14px 16px;
@@ -696,6 +699,7 @@
       justify-content: space-between;
       gap: 10px;
     }
+    .panel-header:active { cursor: grabbing; }
     .panel-title { font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
     .panel-sub { font-size: 11px; opacity: 0.85; margin-top: 2px; }
     .close-btn {
@@ -860,6 +864,44 @@
   }
   orbPos = clampPos(orbPos.x, orbPos.y);
 
+  function computePanelBox(pos) {
+    const pad = 12;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const orbW = 76;
+    const orbH = 96;
+    const gap = 12;
+    const width = Math.min(430, Math.max(280, vw - pad * 2));
+    const height = Math.min(620, Math.max(320, vh - pad * 2));
+
+    let left;
+    const spaceLeft = pos.x - gap - pad;
+    const spaceRight = vw - (pos.x + orbW + gap) - pad;
+    if (pos.x + orbW / 2 > vw / 2) {
+      left = spaceLeft >= width ? pos.x - width - gap : pos.x - width + orbW;
+    } else {
+      left = spaceRight >= width ? pos.x + orbW + gap : pos.x;
+    }
+
+    let top;
+    if (pos.y + orbH / 2 > vh / 2) {
+      top = pos.y + orbH - height;
+    } else {
+      top = pos.y;
+    }
+
+    // Strict clamping so panel never overflows any viewport edge
+    left = Math.min(Math.max(pad, left), Math.max(pad, vw - width - pad));
+    top = Math.min(Math.max(pad, top), Math.max(pad, vh - height - pad));
+
+    return {
+      left: Math.round(left),
+      top: Math.round(top),
+      width: Math.round(width),
+      height: Math.round(height),
+    };
+  }
+
   let toastEl = null;
   function showToast(result) {
     if (state.panelOpen) return;
@@ -870,8 +912,19 @@
     const topDx = (result.rekomendasi_diagnosis && result.rekomendasi_diagnosis[0])
       ? result.rekomendasi_diagnosis[0].nama_diagnosis
       : "Audit TTV selesai";
-    t.style.right = "20px";
-    t.style.bottom = "110px";
+    const toastW = Math.min(310, window.innerWidth - 24);
+    const toastH = 88;
+    const tLeft = Math.min(
+      Math.max(12, orbPos.x + 36 > window.innerWidth / 2 ? orbPos.x - toastW - 10 : orbPos.x + 84),
+      Math.max(12, window.innerWidth - toastW - 12)
+    );
+    const tTop = Math.min(
+      Math.max(12, orbPos.y),
+      Math.max(12, window.innerHeight - toastH - 12)
+    );
+    t.style.left = `${Math.round(tLeft)}px`;
+    t.style.top = `${Math.round(tTop)}px`;
+    t.style.width = `${Math.round(toastW)}px`;
     t.innerHTML = `
       <div style="display:flex;align-items:center;gap:10px">
         <img src="${escapeHtml(CONFIG.logoUrl)}" alt="Hyura" style="width:36px;height:36px;border-radius:50%;object-fit:cover;border:2px solid #38bdf8;flex-shrink:0;background:#fff" />
@@ -1070,9 +1123,10 @@
         `;
       }
 
+      const pBox = computePanelBox(orbPos);
       panelHtml = `
-        <div class="panel">
-          <div class="panel-header">
+        <div class="panel" id="hyura-panel" style="left:${pBox.left}px;top:${pBox.top}px;width:${pBox.width}px;height:${pBox.height}px">
+          <div class="panel-header" id="hyura-panel-header" title="Geser untuk memindahkan panel & logo Hyura">
             <div style="display:flex;align-items:center;gap:10px">
               <img class="panel-avatar" src="${escapeHtml(CONFIG.logoUrl)}" alt="Hyura" />
               <div>
@@ -1130,36 +1184,38 @@
 
   // Single global drag state (prevents duplicate window listeners across re-renders)
   let dragState = null;
-  window.addEventListener("mousemove", (e) => {
+  function applyDragMove(clientX, clientY) {
     if (!dragState) return;
-    const dx = e.clientX - dragState.startX;
-    const dy = e.clientY - dragState.startY;
+    const dx = clientX - dragState.startX;
+    const dy = clientY - dragState.startY;
     if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragState.moved = true;
     orbPos = clampPos(dragState.origX + dx, dragState.origY + dy);
     if (dragState.orbWrap) {
       dragState.orbWrap.style.left = `${orbPos.x}px`;
       dragState.orbWrap.style.top = `${orbPos.y}px`;
     }
-  });
+    const panelEl = dragState.panelEl || shadow.getElementById("hyura-panel");
+    if (panelEl) {
+      const box = computePanelBox(orbPos);
+      panelEl.style.left = `${box.left}px`;
+      panelEl.style.top = `${box.top}px`;
+      panelEl.style.width = `${box.width}px`;
+      panelEl.style.height = `${box.height}px`;
+    }
+  }
+  window.addEventListener("mousemove", (e) => applyDragMove(e.clientX, e.clientY));
   window.addEventListener("touchmove", (e) => {
     if (!dragState || !e.touches[0]) return;
-    const pt = e.touches[0];
-    const dx = pt.clientX - dragState.startX;
-    const dy = pt.clientY - dragState.startY;
-    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragState.moved = true;
-    orbPos = clampPos(dragState.origX + dx, dragState.origY + dy);
-    if (dragState.orbWrap) {
-      dragState.orbWrap.style.left = `${orbPos.x}px`;
-      dragState.orbWrap.style.top = `${orbPos.y}px`;
-    }
+    applyDragMove(e.touches[0].clientX, e.touches[0].clientY);
   }, { passive: true });
   const finishDrag = () => {
     if (!dragState) return;
     const wasMoved = dragState.moved;
+    const source = dragState.source;
     dragState = null;
     if (wasMoved) {
       localStorage.setItem("hyura_orb_pos", JSON.stringify(orbPos));
-    } else {
+    } else if (source === "orb") {
       state.panelOpen = !state.panelOpen;
       render();
     }
@@ -1170,12 +1226,16 @@
   function bindEvents() {
     const orbWrap = shadow.getElementById("hyura-orb-wrap");
     const orbBtn = shadow.getElementById("hyura-orb-btn");
+    const panelEl = shadow.getElementById("hyura-panel");
+    const panelHeader = shadow.getElementById("hyura-panel-header");
 
     if (orbBtn && orbWrap) {
       const onDown = (e) => {
         const pt = e.touches ? e.touches[0] : e;
         dragState = {
+          source: "orb",
           orbWrap,
+          panelEl,
           moved: false,
           startX: pt.clientX,
           startY: pt.clientY,
@@ -1185,6 +1245,25 @@
       };
       orbBtn.addEventListener("mousedown", onDown);
       orbBtn.addEventListener("touchstart", onDown, { passive: true });
+    }
+
+    if (panelHeader && orbWrap) {
+      const onPanelDown = (e) => {
+        if (e.target && e.target.closest && e.target.closest("#hyura-close")) return;
+        const pt = e.touches ? e.touches[0] : e;
+        dragState = {
+          source: "panel",
+          orbWrap,
+          panelEl,
+          moved: false,
+          startX: pt.clientX,
+          startY: pt.clientY,
+          origX: orbPos.x,
+          origY: orbPos.y,
+        };
+      };
+      panelHeader.addEventListener("mousedown", onPanelDown);
+      panelHeader.addEventListener("touchstart", onPanelDown, { passive: true });
     }
 
     const closeBtn = shadow.getElementById("hyura-close");
